@@ -26,6 +26,7 @@ from vizopt.templates.band_vs_band import BandDomainOptimizer
 from vizopt.templates.cartogram import (
     ContinuousCartogramOptimizer,
     DorlingCartogramOptimizer,
+    NonContiguousCartogramOptimizer,
 )
 from vizopt.templates.circle_packing import CirclePackingOptimizer
 from vizopt.templates.color import ColorPaletteOptimizer
@@ -257,6 +258,15 @@ _TEMPLATES = {
         [2.0, 1.0],
         names=["a", "b"],
         grid_size=8,
+    ),
+    "noncontiguous_cartogram": lambda: NonContiguousCartogramOptimizer(
+        [
+            [[[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]],
+            [[[[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]]]],
+        ],
+        [2.0, 1.0],
+        names=["a", "b"],
+        neighbor_pairs=[[0, 1]],
     ),
     "euler": lambda: EulerDiagram.from_graph(make_animals_graph()),
     "euler_labels": lambda: EulerDiagram.from_graph(

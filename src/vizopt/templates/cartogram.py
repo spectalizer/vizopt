@@ -1,4 +1,5 @@
-"""Cartograms: region sizes proportional to a value (Dorling and continuous)"""
+"""Cartograms: region sizes proportional to a value (Dorling, continuous and
+non-contiguous)"""
 
 from collections.abc import Sequence
 
@@ -194,6 +195,28 @@ def _svg_configuration(snapshots, input_params, size):
 # ---------------------------------------------------------------------------
 
 
+def _validate_regions(n, values, names, colors):
+    """Check per-region inputs and fill in default names and colors.
+
+    Returns:
+        Values as a float64 array, names and colors as lists of strings.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    if values.shape != (n,):
+        raise ValueError(f"Expected {n} values, got shape {values.shape}.")
+    if n == 0 or np.any(values <= 0):
+        raise ValueError("Values must be positive, with at least one region.")
+    names = (
+        [str(name) for name in names] if names is not None else list(map(str, range(n)))
+    )
+    if len(names) != n:
+        raise ValueError(f"Expected {n} names, got {len(names)}.")
+    colors = list(colors) if colors is not None else ["#4e79a7"] * n
+    if len(colors) != n:
+        raise ValueError(f"Expected {n} colors, got {len(colors)}.")
+    return values, names, colors
+
+
 def _radius_scale_for_fill_ratio(anchors, values, fill_ratio) -> float:
     """Radius per square root of value such that the circles cover `fill_ratio`
     of the anchors' bounding box."""
@@ -267,22 +290,10 @@ class DorlingCartogramOptimizer(VizOptimizer):
 
     def _build_problem(self) -> OptimizationProblem:
         anchors = np.asarray(self.anchors, dtype=np.float32).reshape(-1, 2)
-        values = np.asarray(self.values, dtype=np.float64)
         n = len(anchors)
-        if values.shape != (n,):
-            raise ValueError(f"Expected {n} values, got shape {values.shape}.")
-        if n == 0 or np.any(values <= 0):
-            raise ValueError("Values must be positive, with at least one region.")
-        names = (
-            [str(name) for name in self.names]
-            if self.names is not None
-            else [str(k) for k in range(n)]
+        values, names, colors = _validate_regions(
+            n, self.values, self.names, self.colors
         )
-        if len(names) != n:
-            raise ValueError(f"Expected {n} names, got {len(names)}.")
-        colors = list(self.colors) if self.colors is not None else ["#4e79a7"] * n
-        if len(colors) != n:
-            raise ValueError(f"Expected {n} colors, got {len(colors)}.")
 
         radius_scale = (
             self.radius_scale
@@ -525,6 +536,38 @@ def _ring_centroid(ring) -> np.ndarray:
     return ring[0] + np.sum((rel + nxt) * cross[:, None], axis=0) / (6 * area)
 
 
+def _initial_region_areas(rings, n) -> np.ndarray:
+    """Area of each region (outer rings minus holes), checked to be positive."""
+    if set(rings["ring_region"]) != set(range(n)):
+        raise ValueError("Every region needs at least one polygon.")
+    areas = np.zeros(n)
+    np.add.at(
+        areas,
+        rings["ring_region"],
+        np.where(rings["ring_outer"], 1.0, -1.0) * rings["ring_areas"],
+    )
+    if np.any(areas <= 0):
+        raise ValueError("Every region needs a positive area.")
+    return areas
+
+
+def _label_points(rings, n, label_points) -> np.ndarray:
+    """Given label points, checked, or the centroid of each region's largest
+    outer ring."""
+    if label_points is not None:
+        label_points = np.asarray(label_points, dtype=np.float64)
+        if label_points.shape != (n, 2):
+            raise ValueError(f"Expected label_points of shape ({n}, 2).")
+        return label_points
+    points = np.zeros((n, 2))
+    for k in range(n):
+        outer = np.flatnonzero((rings["ring_region"] == k) & rings["ring_outer"])
+        r = outer[np.argmax(rings["ring_areas"][outer])]
+        start, length = rings["ring_starts"][r], rings["ring_lengths"][r]
+        points[k] = _ring_centroid(rings["vertices"][start : start + length])
+    return points
+
+
 def _interpolate(displacements, points, indices, weights) -> np.ndarray:
     displacements = np.asarray(displacements)
     return points + np.sum(weights[..., None] * displacements[indices], axis=1)
@@ -544,6 +587,18 @@ def _deformed_rings(optim_vars, input_params) -> list[np.ndarray]:
             input_params["ring_starts"], input_params["ring_lengths"]
         )
     ]
+
+
+def _nest_rings(rings, input_params) -> list[list[list[np.ndarray]]]:
+    """Group a flat list of rings back into regions, polygons and rings."""
+    regions: list[list[list[np.ndarray]]] = [[] for _ in input_params["names"]]
+    for ring, k, outer in zip(
+        rings, input_params["ring_region"], input_params["ring_outer"]
+    ):
+        if outer:
+            regions[k].append([])
+        regions[k][-1].append(ring)
+    return regions
 
 
 def _deformed_labels(optim_vars, input_params) -> np.ndarray:
@@ -761,37 +816,14 @@ class ContinuousCartogramOptimizer(VizOptimizer):
 
     def _build_problem(self) -> OptimizationProblem:
         n = len(self.regions)
-        values = np.asarray(self.values, dtype=np.float64)
-        if values.shape != (n,):
-            raise ValueError(f"Expected {n} values, got shape {values.shape}.")
-        if n == 0 or np.any(values <= 0):
-            raise ValueError("Values must be positive, with at least one region.")
-        names = (
-            [str(name) for name in self.names]
-            if self.names is not None
-            else [str(k) for k in range(n)]
+        values, names, colors = _validate_regions(
+            n, self.values, self.names, self.colors
         )
-        if len(names) != n:
-            raise ValueError(f"Expected {n} names, got {len(names)}.")
-        colors = list(self.colors) if self.colors is not None else ["#4e79a7"] * n
-        if len(colors) != n:
-            raise ValueError(f"Expected {n} colors, got {len(colors)}.")
-
         rings = _prepare_rings(self.regions)
-        if set(rings["ring_region"]) != set(range(n)):
-            raise ValueError("Every region needs at least one polygon.")
+        initial_areas = _initial_region_areas(rings, n)
         vertices = rings["vertices"]
         grid = Grid.covering(vertices, self.grid_size, self.grid_margin)
         stencil_indices, stencil_weights = grid.bilinear_weights(vertices)
-
-        initial_areas = np.zeros(n)
-        np.add.at(
-            initial_areas,
-            rings["ring_region"],
-            np.where(rings["ring_outer"], 1.0, -1.0) * rings["ring_areas"],
-        )
-        if np.any(initial_areas <= 0):
-            raise ValueError("Every region needs a positive area.")
         target_areas = values * initial_areas.sum() / values.sum()
 
         if self.uniform_density:
@@ -813,20 +845,7 @@ class ContinuousCartogramOptimizer(VizOptimizer):
         else:
             unit_targets, edge_unit = target_areas, rings["edge_region"]
 
-        if self.label_points is not None:
-            label_points = np.asarray(self.label_points, dtype=np.float64)
-            if label_points.shape != (n, 2):
-                raise ValueError(f"Expected label_points of shape ({n}, 2).")
-        else:
-            label_points = np.zeros((n, 2))
-            for k in range(n):
-                outer = np.flatnonzero(
-                    (rings["ring_region"] == k) & rings["ring_outer"]
-                )
-                r = outer[np.argmax(rings["ring_areas"][outer])]
-                start, length = rings["ring_starts"][r], rings["ring_lengths"][r]
-                largest = vertices[start : start + length]
-                label_points[k] = _ring_centroid(largest)
+        label_points = _label_points(rings, n, self.label_points)
         label_indices, label_weights = grid.bilinear_weights(label_points)
 
         input_parameters = {
@@ -899,14 +918,7 @@ class ContinuousCartogramOptimizer(VizOptimizer):
         """
         optim_vars, input_params = self._require_result()
         rings = _deformed_rings(optim_vars, input_params)
-        regions: list[list[list[np.ndarray]]] = [[] for _ in input_params["names"]]
-        for ring, k, outer in zip(
-            rings, input_params["ring_region"], input_params["ring_outer"]
-        ):
-            if outer:
-                regions[k].append([])
-            regions[k][-1].append(ring)
-        return regions
+        return _nest_rings(rings, input_params)
 
     @property
     def areas_(self) -> np.ndarray:
@@ -953,3 +965,538 @@ class ContinuousCartogramOptimizer(VizOptimizer):
         points = np.asarray(points, dtype=np.float64).reshape(-1, 2)
         indices, weights = input_params["grid"].bilinear_weights(points)
         return _interpolate(optim_vars["displacements"], points, indices, weights)
+
+
+# ===========================================================================
+# Non-contiguous cartogram
+# ===========================================================================
+#
+# optim_vars keys: "positions" (where each region's anchor sits, (n, 2))
+# input_params keys: see NonContiguousCartogramOptimizer._build_problem
+#
+# Each region is its outline scaled about its anchor, then translated so that
+# the anchor sits at its position: "local" coordinates are relative to the
+# anchor, after scaling. Distances to a region are read from its signed
+# distance field, precomputed on a small grid in its local coordinates.
+# ---------------------------------------------------------------------------
+
+
+def _point_segment_distances(points, seg_from, seg_to) -> np.ndarray:
+    """Distances from each point to each segment, shape `(p, e)`."""
+    direction = seg_to - seg_from
+    rel = points[:, None, :] - seg_from[None]
+    length_sq = np.maximum(np.sum(direction**2, axis=1), 1e-300)
+    t = np.clip(np.sum(rel * direction, axis=-1) / length_sq, 0.0, 1.0)
+    return np.linalg.norm(rel - t[..., None] * direction, axis=-1)
+
+
+def _signed_distances(points, seg_from, seg_to) -> np.ndarray:
+    """Signed distance from each point to the region bounded by the segments:
+    negative inside (even-odd rule, so holes are outside), shape `(p,)`."""
+    distances = _point_segment_distances(points, seg_from, seg_to).min(axis=1)
+    y_from, y_to = seg_from[:, 1], seg_to[:, 1]
+    py = points[:, None, 1]
+    straddles = (y_from > py) != (y_to > py)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x_cross = seg_from[:, 0] + (py - y_from) * (seg_to[:, 0] - seg_from[:, 0]) / (
+            y_to - y_from
+        )
+    crossings = np.sum(straddles & (points[:, None, 0] < x_cross), axis=1)
+    return np.where(crossings % 2 == 1, -distances, distances)
+
+
+def _ring_segments(rings, ring_ids, vertices) -> tuple[np.ndarray, np.ndarray]:
+    """Edges of the given rings, as `(e, 2)` start and end points."""
+    starts, ends = [], []
+    for r in ring_ids:
+        start, length = rings["ring_starts"][r], rings["ring_lengths"][r]
+        ring = vertices[start : start + length]
+        starts.append(ring)
+        ends.append(np.roll(ring, -1, axis=0))
+    return np.concatenate(starts), np.concatenate(ends)
+
+
+def _resample(seg_from, seg_to, n_samples) -> tuple[np.ndarray, float]:
+    """`n_samples` points evenly spaced along the segments, and their spacing."""
+    lengths = np.linalg.norm(seg_to - seg_from, axis=1)
+    cumulative = np.concatenate([[0.0], np.cumsum(lengths)])
+    spacing = cumulative[-1] / n_samples
+    t = (np.arange(n_samples) + 0.5) * spacing
+    edge = np.clip(
+        np.searchsorted(cumulative, t, side="right") - 1, 0, len(lengths) - 1
+    )
+    fraction = (t - cumulative[edge]) / np.maximum(lengths[edge], 1e-300)
+    points = seg_from[edge] + fraction[:, None] * (seg_to[edge] - seg_from[edge])
+    return points, float(spacing)
+
+
+def region_neighbors(regions, tolerance: float = 0.0) -> np.ndarray:
+    """Pairs of regions whose outlines touch, e.g. countries sharing a border.
+
+    Args:
+        regions: One entry per region: a list of polygons, each a list of
+            rings, each an `(m, 2)` array of vertices (the nesting of GeoJSON
+            MultiPolygon coordinates).
+        tolerance: Largest distance between two outlines, in input units, at
+            which they still count as touching. Outlines from different
+            sources rarely share their vertices exactly.
+
+    Returns:
+        Index pairs `(i, j)` with `i < j`, shape `(k, 2)`.
+    """
+    rings = _prepare_rings(regions)
+    vertices = rings["vertices"]
+    n = int(rings["ring_region"].max()) + 1
+    eps = 1e-9 * float(np.ptp(vertices, axis=0).max())
+    segments = [
+        _ring_segments(rings, np.flatnonzero(rings["ring_region"] == k), vertices)
+        for k in range(n)
+    ]
+    boxes = np.array(
+        [[seg_from.min(axis=0), seg_from.max(axis=0)] for seg_from, _ in segments]
+    )
+    pairs = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            separation = np.maximum(
+                boxes[j, 0] - boxes[i, 1], boxes[i, 0] - boxes[j, 1]
+            )
+            if np.any(separation > tolerance + eps):
+                continue
+            distance = min(
+                _point_segment_distances(segments[i][0], *segments[j]).min(),
+                _point_segment_distances(segments[j][0], *segments[i]).min(),
+            )
+            if distance <= tolerance + eps:
+                pairs.append((i, j))
+    return np.array(pairs, dtype=np.int32).reshape(-1, 2)
+
+
+def _distances_to_region(points, region, input_params):
+    """Signed distances from local points of some region to another region.
+
+    Args:
+        points: Points in the local coordinates of `region`, shape `(..., 2)`.
+        region: Index of the region, broadcastable to `points.shape[:-1]`.
+        input_params: The problem's input parameters.
+
+    Returns:
+        Bilinearly interpolated signed distances, shape `points.shape[:-1]`.
+        Outside the region's distance grid, the distance to the grid is added
+        to the value at the nearest grid point.
+    """
+    nodes = input_params["sdf_nodes"]
+    origin = jnp.asarray(input_params["sdf_origins"])[region]
+    cell = jnp.asarray(input_params["sdf_cells"])[region]
+    u = (points - origin) / cell
+    clamped = jnp.clip(u, 0.0, nodes - 1.0)
+    outside_sq = jnp.sum(((u - clamped) * cell) ** 2, axis=-1)
+    outside = jnp.where(
+        outside_sq > 0, jnp.sqrt(jnp.where(outside_sq > 0, outside_sq, 1.0)), 0.0
+    )
+    corner = jnp.clip(jnp.floor(clamped), 0, nodes - 2).astype(jnp.int32)
+    fx, fy = (clamped - corner)[..., 0], (clamped - corner)[..., 1]
+    ix, iy = corner[..., 0], corner[..., 1]
+    grids = jnp.asarray(input_params["sdf_grids"])
+
+    def at(dx, dy):
+        return grids[region, (iy + dy) * nodes + ix + dx]
+
+    value = (
+        at(0, 0) * (1 - fx) * (1 - fy)
+        + at(1, 0) * fx * (1 - fy)
+        + at(0, 1) * (1 - fx) * fy
+        + at(1, 1) * fx * fy
+    )
+    return value + outside
+
+
+def _pair_distances(positions, sources, targets, input_params):
+    """Signed distances from the boundary samples of each source region to its
+    target region, shape `(pairs, samples)`."""
+    offsets = positions[sources] - positions[targets]
+    points = input_params["samples"][sources] + offsets[:, None, :]
+    return _distances_to_region(points, targets[:, None], input_params)
+
+
+def _term_placement(optim_vars, input_params):
+    offsets = (optim_vars["positions"] - input_params["anchors"]) / input_params[
+        "length_scale"
+    ]
+    return jnp.mean(jnp.sum(offsets**2, axis=1))
+
+
+def _term_overlap(optim_vars, input_params):
+    sources, targets = input_params["overlap_pairs"].T
+    distances = _pair_distances(optim_vars["positions"], sources, targets, input_params)
+    depths = (
+        jnp.maximum(input_params["gap"] - distances, 0.0) / input_params["length_scale"]
+    )
+    spacing = input_params["sample_spacing"][sources][:, None]
+    return jnp.sum(spacing * depths**2) / len(input_params["sample_spacing"])
+
+
+def _term_contact(optim_vars, input_params):
+    first, second = input_params["neighbor_pairs"].T
+    positions = optim_vars["positions"]
+    distances = jnp.minimum(
+        _pair_distances(positions, first, second, input_params).min(axis=1),
+        _pair_distances(positions, second, first, input_params).min(axis=1),
+    )
+    gaps = (distances - input_params["gap"]) / input_params["length_scale"]
+    return jnp.mean(jnp.maximum(gaps, 0.0) ** 2)
+
+
+def _placed_rings(optim_vars, input_params) -> list[np.ndarray]:
+    """Absolute coordinates of every scaled and translated ring."""
+    positions = np.asarray(optim_vars["positions"], dtype=np.float64)
+    moved = input_params["local_vertices"] + positions[input_params["vertex_region"]]
+    return [
+        moved[start : start + length]
+        for start, length in zip(
+            input_params["ring_starts"], input_params["ring_lengths"]
+        )
+    ]
+
+
+def _outer_rings_by_draw_order(input_params):
+    """`(region, ring)` index pairs of outer rings, largest regions first."""
+    return [
+        (k, r)
+        for k in input_params["draw_order"]
+        for r in np.flatnonzero(
+            (input_params["ring_region"] == k) & input_params["ring_outer"]
+        )
+    ]
+
+
+def _noncontiguous_scene_configuration(optim_vars, input_params) -> Scene:
+    rings = _placed_rings(optim_vars, input_params)
+    positions = np.asarray(optim_vars["positions"], dtype=float)
+    elements: list = [
+        Polygon(
+            id=f"region/{k}/{r}",
+            points=[(float(x), float(y)) for x, y in rings[r]],
+            anchor=(float(positions[k, 0]), float(positions[k, 1])),
+            style=Style(
+                fill=input_params["colors"][k],
+                fill_opacity=0.85,
+                stroke="white",
+                stroke_width_px=0.75,
+            ),
+            drag=DragBinding(var="positions", index=int(k)),
+            tooltip=_tooltip(input_params, k),
+        )
+        for k, r in _outer_rings_by_draw_order(input_params)
+    ]
+    for k, (x, y) in enumerate(positions):
+        elements.append(
+            Text(
+                id=f"label/{k}",
+                x=float(x),
+                y=float(y),
+                text=str(input_params["names"][k]),
+                anchor="middle",
+                dy_px=-4.0,
+                font_size_px=10.0,
+                drag=DragBinding(var="positions", index=k),
+                tooltip=_tooltip(input_params, k),
+            )
+        )
+    return Scene(elements=elements)
+
+
+def _noncontiguous_plot_configuration(optim_vars, input_params, show_original=False):
+    """Plot the placed regions, optionally over the original outlines."""
+    import matplotlib.patches as mpatches
+    from matplotlib import pyplot as plt
+
+    rings = _placed_rings(optim_vars, input_params)
+    positions = np.asarray(optim_vars["positions"])
+    _, ax = plt.subplots(figsize=(9, 9))
+    drawn = [rings[r] for _, r in _outer_rings_by_draw_order(input_params)]
+    if show_original:
+        for k, r in _outer_rings_by_draw_order(input_params):
+            start, length = (
+                input_params["ring_starts"][r],
+                input_params["ring_lengths"][r],
+            )
+            original = input_params["vertices"][start : start + length]
+            drawn.append(original)
+            ax.add_patch(
+                mpatches.Polygon(
+                    original,
+                    closed=True,
+                    facecolor="none",
+                    edgecolor="lightgray",
+                    linewidth=0.5,
+                )
+            )
+    for k, r in _outer_rings_by_draw_order(input_params):
+        ax.add_patch(
+            mpatches.Polygon(
+                rings[r],
+                closed=True,
+                facecolor=input_params["colors"][k],
+                alpha=0.85,
+                edgecolor="white",
+                linewidth=0.5,
+            )
+        )
+    for k, (x, y) in enumerate(positions):
+        ax.text(x, y, input_params["names"][k], ha="center", va="center", fontsize=7)
+    all_xy = np.concatenate(drawn)
+    ax.set_xlim(all_xy[:, 0].min(), all_xy[:, 0].max())
+    ax.set_ylim(all_xy[:, 1].min(), all_xy[:, 1].max())
+    ax.set_aspect("equal")
+    ax.axis("off")
+    plt.tight_layout()
+
+
+def _noncontiguous_svg_configuration(snapshots, input_params, size):
+    frames = [_placed_rings(v, input_params) for _, v in snapshots]
+    all_xy = np.concatenate([np.concatenate(rings) for rings in frames])
+    x_min, y_min = all_xy.min(axis=0)
+    span = float((all_xy.max(axis=0) - all_xy.min(axis=0)).max())
+
+    def points(ring):
+        sx = (ring[:, 0] - x_min) / span * size
+        sy = (1 - (ring[:, 1] - y_min) / span) * size
+        return " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(sx, sy))
+
+    return [
+        {
+            "tag": "polygon",
+            "fill": input_params["colors"][k],
+            "fill-opacity": "0.85",
+            "stroke": "white",
+            "stroke-width": "0.5",
+            "stroke-linejoin": "round",
+            "points": [points(rings[r]) for rings in frames],
+        }
+        for k, r in _outer_rings_by_draw_order(input_params)
+    ]
+
+
+class NonContiguousCartogramOptimizer(VizOptimizer):
+    """Non-contiguous cartogram: regions keep their shape, scaled to their value.
+
+    Each region is scaled about its anchor (its label point) so that its area
+    is proportional to its value, as in Olson's non-contiguous cartograms,
+    then translated as little as possible so that regions do not overlap.
+    Shapes are preserved exactly; neighbors lose their shared borders.
+    Minimizes a weighted sum of:
+
+    - `placement`: mean squared distance between regions' anchors and their
+      original positions.
+    - `overlap`: no region's boundary may lie inside another region (or
+      within `gap` of it). Boundaries are sampled at `n_samples` points per
+      region and the squared penetration depths are integrated along them.
+    - `neighbor_contact` (only when `neighbor_pairs` is given): neighboring
+      regions should stay within `gap` of each other, which keeps the
+      arrangement recognizable as regions move apart.
+
+    Overlaps are measured with a signed distance field of each scaled region,
+    precomputed on a grid of `sdf_resolution` x `sdf_resolution` points, so the
+    cost per step does not depend on the number of outline vertices. Lengths
+    are measured in units of the mean region size (square root of the scaled
+    area), so weights do not depend on the units of the coordinates.
+
+    Args:
+        regions: One entry per region: a list of polygons, each a list of
+            rings (outer ring first, then holes), each ring an `(m, 2)` array
+            of vertices in a projected (planar, ideally equal-area) system.
+            This is the nesting of GeoJSON MultiPolygon coordinates.
+        values: Positive value per region, e.g. population.
+        names: Optional label per region, defaults to `"0"`, `"1"`, ...
+        label_points: Optional `(n, 2)` anchor per region, the center of its
+            scaling and the position of its label; defaults to the centroid of
+            each region's largest outer ring.
+        neighbor_pairs: Optional `(k, 2)` index pairs of neighboring regions,
+            e.g. from region_neighbors().
+        area_scale: Scaled area per unit of value. When `None`, it is chosen
+            so that the scaled regions cover `area_ratio` times the regions'
+            original total area. Olson's classic layout, where no region grows
+            and overlaps are rare, is `min(area / value)` over the regions.
+        area_ratio: Total scaled area as a fraction of the original total
+            area; used only when `area_scale` is `None`.
+        gap: Minimum distance between regions, in input units.
+        n_samples: Number of boundary sample points per region.
+        sdf_resolution: Number of signed distance grid points along each axis
+            of each region.
+        colors: Optional CSS fill color per region.
+        weight_placement: Weight of the placement term.
+        weight_overlap: Weight of the overlap term.
+        weight_neighbor_contact: Weight of the neighbor contact term.
+    """
+
+    def __init__(
+        self,
+        regions,
+        values: Sequence[float] | np.ndarray,
+        *,
+        names: Sequence[str] | None = None,
+        label_points=None,
+        neighbor_pairs=None,
+        area_scale: float | None = None,
+        area_ratio: float = 1.0,
+        gap: float = 0.0,
+        n_samples: int = 128,
+        sdf_resolution: int = 48,
+        colors: Sequence[str] | None = None,
+        weight_placement: float = 1.0,
+        weight_overlap: float = 100.0,
+        weight_neighbor_contact: float = 1.0,
+    ):
+        self.regions = regions
+        self.values = values
+        self.names = names
+        self.label_points = label_points
+        self.neighbor_pairs = neighbor_pairs
+        self.area_scale = area_scale
+        self.area_ratio = area_ratio
+        self.gap = gap
+        self.n_samples = n_samples
+        self.sdf_resolution = sdf_resolution
+        self.colors = colors
+        self.weight_placement = weight_placement
+        self.weight_overlap = weight_overlap
+        self.weight_neighbor_contact = weight_neighbor_contact
+
+    def _build_problem(self) -> OptimizationProblem:
+        n = len(self.regions)
+        values, names, colors = _validate_regions(
+            n, self.values, self.names, self.colors
+        )
+        if self.sdf_resolution < 2 or self.n_samples < 1:
+            raise ValueError("Need sdf_resolution >= 2 and n_samples >= 1.")
+        rings = _prepare_rings(self.regions)
+        initial_areas = _initial_region_areas(rings, n)
+        anchors = _label_points(rings, n, self.label_points)
+        area_scale = (
+            self.area_scale
+            if self.area_scale is not None
+            else self.area_ratio * initial_areas.sum() / values.sum()
+        )
+        target_areas = area_scale * values
+        scales = np.sqrt(target_areas / initial_areas)
+        length_scale = float(np.mean(np.sqrt(target_areas)))
+        gap = float(self.gap)
+
+        vertex_region = np.repeat(rings["ring_region"], rings["ring_lengths"])
+        local_vertices = scales[vertex_region, None] * (
+            rings["vertices"] - anchors[vertex_region]
+        )
+
+        nodes = self.sdf_resolution
+        samples = np.zeros((n, self.n_samples, 2))
+        sample_spacing = np.zeros(n)
+        sdf_origins = np.zeros((n, 2))
+        sdf_cells = np.zeros((n, 2))
+        sdf_grids = np.zeros((n, nodes * nodes))
+        for k in range(n):
+            seg_from, seg_to = _ring_segments(
+                rings, np.flatnonzero(rings["ring_region"] == k), local_vertices
+            )
+            samples[k], sample_spacing[k] = _resample(seg_from, seg_to, self.n_samples)
+            low, high = seg_from.min(axis=0), seg_from.max(axis=0)
+            margin = 0.1 * float((high - low).max()) + gap + 1e-3 * length_scale
+            low, high = low - margin, high + margin
+            sdf_origins[k] = low
+            sdf_cells[k] = (high - low) / (nodes - 1)
+            xs = low[0] + np.arange(nodes) * sdf_cells[k, 0]
+            ys = low[1] + np.arange(nodes) * sdf_cells[k, 1]
+            grid_x, grid_y = np.meshgrid(xs, ys)  # row-major: index iy * nodes + ix
+            grid_points = np.stack([grid_x.ravel(), grid_y.ravel()], axis=1)
+            sdf_grids[k] = _signed_distances(grid_points, seg_from, seg_to)
+
+        rows, cols = np.nonzero(~np.eye(n, dtype=bool))
+        input_parameters = {
+            "anchors": anchors.astype(np.float32),
+            "scales": scales,
+            "target_areas": target_areas,
+            "length_scale": length_scale,
+            "gap": gap,
+            "samples": samples.astype(np.float32),
+            "sample_spacing": (sample_spacing / length_scale).astype(np.float32),
+            "sdf_nodes": nodes,
+            "sdf_origins": sdf_origins.astype(np.float32),
+            "sdf_cells": sdf_cells.astype(np.float32),
+            "sdf_grids": sdf_grids.astype(np.float32),
+            "overlap_pairs": np.stack([rows, cols], axis=1).astype(np.int32),
+            "vertices": rings["vertices"],
+            "local_vertices": local_vertices,
+            "vertex_region": vertex_region,
+            "ring_region": rings["ring_region"],
+            "ring_outer": rings["ring_outer"],
+            "ring_starts": rings["ring_starts"],
+            "ring_lengths": rings["ring_lengths"],
+            "draw_order": np.argsort(-target_areas),
+            "names": names,
+            "values": values,
+            "colors": colors,
+        }
+        terms = [
+            ObjectiveTerm("placement", _term_placement, self.weight_placement),
+            ObjectiveTerm("overlap", _term_overlap, self.weight_overlap),
+        ]
+        if self.neighbor_pairs is not None and len(self.neighbor_pairs) > 0:
+            neighbor_pairs = np.asarray(self.neighbor_pairs, dtype=np.int32).reshape(
+                -1, 2
+            )
+            if neighbor_pairs.min() < 0 or neighbor_pairs.max() >= n:
+                raise ValueError(f"neighbor_pairs must index regions 0..{n - 1}.")
+            input_parameters["neighbor_pairs"] = neighbor_pairs
+            terms.append(
+                ObjectiveTerm(
+                    "neighbor_contact", _term_contact, self.weight_neighbor_contact
+                )
+            )
+
+        def initialize(_, seed):
+            return {"positions": anchors.astype(np.float32)}
+
+        return OptimizationProblemTemplate(
+            terms=terms,
+            initialize=initialize,
+            plot_configuration=_noncontiguous_plot_configuration,
+            svg_configuration=_noncontiguous_svg_configuration,
+            scene_configuration=_noncontiguous_scene_configuration,
+        ).instantiate(input_parameters, var_scales={"positions": length_scale})
+
+    def _require_result(self):
+        if not hasattr(self, "result_"):
+            raise ValueError("No result yet — call optimize() first.")
+        return self.result_.optim_vars, self.problem_.input_parameters
+
+    @property
+    def positions_(self) -> np.ndarray:
+        """Optimized anchor position of each region, shape `(n, 2)`.
+
+        Raises:
+            ValueError: If optimize() has not been called yet.
+        """
+        optim_vars, _ = self._require_result()
+        return np.asarray(optim_vars["positions"])
+
+    @property
+    def scales_(self) -> np.ndarray:
+        """Linear scale factor of each region, shape `(n,)`.
+
+        Raises:
+            ValueError: If optimize() has not been called yet.
+        """
+        _, input_params = self._require_result()
+        return np.asarray(input_params["scales"])
+
+    @property
+    def polygons_(self) -> list[list[list[np.ndarray]]]:
+        """Scaled and translated regions, with the nesting of the regions
+        argument.
+
+        Raises:
+            ValueError: If optimize() has not been called yet.
+        """
+        optim_vars, input_params = self._require_result()
+        rings = _placed_rings(optim_vars, input_params)
+        return _nest_rings(rings, input_params)

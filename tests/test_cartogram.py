@@ -8,6 +8,9 @@ from vizopt.components.deformation import corner_determinants
 from vizopt.templates.cartogram import (
     ContinuousCartogramOptimizer,
     DorlingCartogramOptimizer,
+    NonContiguousCartogramOptimizer,
+    _signed_distances,
+    region_neighbors,
 )
 
 # Anchors in large projected units (meters), clustered so circles overlap.
@@ -216,3 +219,131 @@ def test_continuous_results_require_optimize():
     optimizer = ContinuousCartogramOptimizer(_TWO_SQUARES, [3.0, 1.0])
     with pytest.raises(ValueError):
         _ = optimizer.area_errors_
+
+
+# ---------------------------------------------------------------------------
+# Non-contiguous cartogram
+# ---------------------------------------------------------------------------
+
+
+def _ring_area(ring):
+    x, y = ring[:, 0], ring[:, 1]
+    return 0.5 * abs(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+
+
+def test_signed_distances_of_square_with_hole():
+    outer = np.array(_square(0.0, 0.0, 4.0))
+    hole = np.array(_square(1.0, 1.0))
+    seg_from = np.concatenate([outer, hole])
+    seg_to = np.concatenate([np.roll(outer, -1, axis=0), np.roll(hole, -1, axis=0)])
+    points = np.array([[3.0, 2.0], [1.5, 1.5], [6.0, 2.0], [0.5, 3.5]])
+    np.testing.assert_allclose(
+        _signed_distances(points, seg_from, seg_to), [-1.0, 0.5, 2.0, -0.5]
+    )
+
+
+def test_region_neighbors_finds_touching_regions():
+    regions = [
+        [[_square(0.0, 0.0)]],
+        [[_square(1.0, 0.0)]],
+        [[_square(5.0, 0.0)], [_square(2.1, 0.0)]],  # an island close to region 1
+    ]
+    np.testing.assert_array_equal(region_neighbors(regions), [[0, 1]])
+    np.testing.assert_array_equal(
+        region_neighbors(regions, tolerance=0.2), [[0, 1], [1, 2]]
+    )
+
+
+def test_noncontiguous_areas_proportional_to_values():
+    regions = [
+        [[_square(0.0, 0.0, 2.0), _square(0.5, 0.5)]],  # 4 minus a hole of 1
+        [[_square(3.0, 0.0)], [_square(5.0, 0.0)]],  # two parts: 1 + 1
+    ]
+    optimizer = NonContiguousCartogramOptimizer(regions, [6.0, 1.0], area_scale=0.5)
+    optimizer.optimize(OptimConfig(n_iters=1))
+    (big,), (part_a, part_b) = optimizer.polygons_
+    np.testing.assert_allclose(_ring_area(big[0]) - _ring_area(big[1]), 3.0, rtol=1e-6)
+    np.testing.assert_allclose(_ring_area(part_a[0]) + _ring_area(part_b[0]), 0.5)
+    np.testing.assert_allclose(optimizer.scales_, [1.0, 0.5], rtol=1e-6)
+    # Islands keep their place relative to their mainland: the gap halves.
+    np.testing.assert_allclose(part_b[0][0] - part_a[0][0], [1.0, 0.0], atol=1e-5)
+
+
+def test_noncontiguous_area_ratio_sets_total_area():
+    optimizer = NonContiguousCartogramOptimizer(
+        _TWO_SQUARES, [3.0, 1.0], area_ratio=0.5
+    )
+    optimizer.optimize(OptimConfig(n_iters=1))
+    (a,), (b,) = optimizer.polygons_
+    np.testing.assert_allclose(_ring_area(a[0]), 0.75, rtol=1e-5)
+    np.testing.assert_allclose(_ring_area(b[0]), 0.25, rtol=1e-5)
+
+
+def test_noncontiguous_cartogram_removes_overlaps():
+    # Both squares grow to side sqrt(2) around centers 1 apart.
+    optimizer = NonContiguousCartogramOptimizer(
+        _TWO_SQUARES, [1.0, 1.0], area_ratio=2.0, gap=0.1
+    )
+    optimizer.optimize(OptimConfig(n_iters=1000, learning_rate=0.02))
+    (a,), (b,) = optimizer.polygons_
+    separation = max(
+        b[0][:, 0].min() - a[0][:, 0].max(), b[0][:, 1].min() - a[0][:, 1].max()
+    )
+    assert separation > 0.08
+    displacement = np.linalg.norm(
+        optimizer.positions_ - [[0.5, 0.5], [1.5, 0.5]], axis=1
+    )
+    assert displacement.max() < 0.5
+
+
+def test_noncontiguous_neighbor_contact_pulls_neighbors_together():
+    # Shrunk to side 0.5, the squares leave a gap of 0.5 between them.
+    config = OptimConfig(n_iters=1000, learning_rate=0.02)
+    free = NonContiguousCartogramOptimizer(_TWO_SQUARES, [1.0, 1.0], area_ratio=0.25)
+    free.optimize(config)
+    linked = NonContiguousCartogramOptimizer(
+        _TWO_SQUARES,
+        [1.0, 1.0],
+        area_ratio=0.25,
+        neighbor_pairs=[[0, 1]],
+        weight_neighbor_contact=10.0,
+    )
+    linked.optimize(config)
+
+    def distance(optimizer):
+        return np.linalg.norm(optimizer.positions_[0] - optimizer.positions_[1])
+
+    assert "neighbor_contact" in linked.result_.history[-1]
+    assert distance(free) == pytest.approx(1.0, abs=1e-3)
+    assert distance(linked) < 0.6
+
+
+def test_noncontiguous_regions_drag_by_anchor():
+    optimizer = NonContiguousCartogramOptimizer(
+        _TWO_SQUARES, [1.0, 1.0], names=["a", "b"]
+    )
+    session = optimizer.session(OptimConfig(learning_rate=0.01))
+    session.pin("positions", 1, value=[5.0, 2.0])
+    session.step(3)
+    region = next(e for e in session.scene().elements if e.id == "region/1/1")
+    assert region.anchor == pytest.approx((5.0, 2.0))
+    np.testing.assert_allclose(np.mean(region.points, axis=0), [5.0, 2.0], atol=1e-5)
+
+
+def test_noncontiguous_invalid_inputs_raise():
+    with pytest.raises(ValueError):
+        NonContiguousCartogramOptimizer(_TWO_SQUARES, [1.0]).session(OptimConfig())
+    with pytest.raises(ValueError):
+        NonContiguousCartogramOptimizer(
+            _TWO_SQUARES, [1.0, 1.0], neighbor_pairs=[[0, 2]]
+        ).session(OptimConfig())
+    with pytest.raises(ValueError):
+        NonContiguousCartogramOptimizer(
+            _TWO_SQUARES, [1.0, 1.0], label_points=[[0.0, 0.0]]
+        ).session(OptimConfig())
+
+
+def test_noncontiguous_results_require_optimize():
+    optimizer = NonContiguousCartogramOptimizer(_TWO_SQUARES, [1.0, 1.0])
+    with pytest.raises(ValueError):
+        _ = optimizer.polygons_
