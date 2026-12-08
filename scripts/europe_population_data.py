@@ -1,15 +1,26 @@
-"""Build the input table of a population cartogram of Europe.
+"""Build the input data of population cartograms of Europe.
 
-Joins two sources:
+Joins three sources:
 
 - Population: UN World Population Prospects 2024, total population (medium
   variant; years after 2023 are projections), in persons.
 - Anchor points: Eurostat GISCO country label points (2020 release), in the
   European equal-area projection EPSG:3035 (meters). GISCO has no point for
   Kosovo, so one is given here in longitude / latitude and projected.
+- Outlines: Eurostat GISCO country boundaries (2020 release, 1:20 million),
+  in EPSG:3035, without parts outside EUROPE_BOX (overseas territories, the
+  Canary Islands, the Azores, Madeira). GISCO draws Kosovo within Serbia, so
+  the outlines have one region "Serbia (incl. Kosovo)" with both populations.
 
-Downloads are cached in downloads/ (gitignored). Writes one row per country
-with columns iso3, gisco_id, name, population, x, y.
+Downloads are cached in downloads/ (gitignored). Writes two files (also
+gitignored) next to each other:
+
+- europe_population.csv: one row per country (for Dorling cartograms), with
+  columns iso3, gisco_id, name, wpp_name, group, population, x, y.
+- europe_outlines.json: {"crs", "year", "regions": [{"iso3", "gisco_id",
+  "name", "population", "label_point", "polygons"}]}, where polygons is the
+  GeoJSON MultiPolygon nesting (polygons > rings > [x, y]), coordinates
+  rounded to meters.
 
 Usage:
     uv run python scripts/europe_population_data.py [--year 2025] [--output PATH]
@@ -37,6 +48,18 @@ GISCO_LABELS_URL = (
     "https://gisco-services.ec.europa.eu/distribution/v2/countries/geojson"
     "/CNTR_LB_2020_3035.geojson"
 )
+GISCO_OUTLINES_URL = (
+    "https://gisco-services.ec.europa.eu/distribution/v2/countries/geojson"
+    "/CNTR_RG_20M_2020_3035.geojson"
+)
+
+# Polygons whose mean vertex lies outside this box (x_min, y_min, x_max,
+# y_max) in EPSG:3035 are dropped from the outlines.
+EUROPE_BOX = (2.4e6, 1.0e6, 7.6e6, 5.5e6)
+
+# Regions of the outlines that hold several countries of COUNTRIES:
+# polygon owner -> (merged name, absorbed countries).
+MERGED_OUTLINES = {"SRB": ("Serbia (incl. Kosovo)", ["XKX"])}
 
 # Europe without Russia, with Türkiye and Cyprus. The South Caucasus (Georgia,
 # Armenia, Azerbaijan) is left out for now.
@@ -178,12 +201,70 @@ def build_table(year: int) -> pd.DataFrame:
     ]
 
 
+def _in_box(polygon) -> bool:
+    outer = polygon[0]
+    x = sum(p[0] for p in outer) / len(outer)
+    y = sum(p[1] for p in outer) / len(outer)
+    x_min, y_min, x_max, y_max = EUROPE_BOX
+    return x_min <= x <= x_max and y_min <= y <= y_max
+
+
+def build_outlines(table: pd.DataFrame) -> list[dict]:
+    """One region per country outline, cropped to EUROPE_BOX.
+
+    Args:
+        table: The output of build_table.
+
+    Returns:
+        Regions in the format of europe_outlines.json.
+    """
+    with open(download(GISCO_OUTLINES_URL), encoding="utf-8") as f:
+        features = {
+            feat["properties"]["ISO3_CODE"]: feat for feat in json.load(f)["features"]
+        }
+    rows = table.set_index("iso3")
+    absorbed = {code for _, codes in MERGED_OUTLINES.values() for code in codes}
+    regions = []
+    for iso3, row in rows.iterrows():
+        if iso3 in absorbed:
+            continue
+        geometry = features[iso3]["geometry"]
+        polygons = (
+            geometry["coordinates"]
+            if geometry["type"] == "MultiPolygon"
+            else [geometry["coordinates"]]
+        )
+        polygons = [
+            [[[round(x), round(y)] for x, y in ring] for ring in polygon]
+            for polygon in polygons
+            if _in_box(polygon)
+        ]
+        name, merged = MERGED_OUTLINES.get(str(iso3), (row["name"], []))
+        population = int(row["population"] + sum(rows.loc[merged, "population"]))
+        regions.append(
+            {
+                "iso3": iso3,
+                "gisco_id": row["gisco_id"],
+                "name": name,
+                "population": population,
+                "label_point": [round(row["x"]), round(row["y"])],
+                "polygons": polygons,
+            }
+        )
+    return regions
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Build the population cartogram input table."
     )
     parser.add_argument("--year", type=int, default=2025)
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help="Path of the CSV table; the outlines JSON is written next to it.",
+    )
     args = parser.parse_args()
 
     table = build_table(args.year)
@@ -191,6 +272,12 @@ def main():
     table.to_csv(args.output, index=False)
     print(f"Wrote {len(table)} countries ({args.year}) to {args.output}")
     print(f"Total population: {table['population'].sum() / 1e6:.1f} million")
+
+    outlines_path = args.output.with_name("europe_outlines.json")
+    regions = build_outlines(table)
+    with open(outlines_path, "w", encoding="utf-8") as f:
+        json.dump({"crs": "EPSG:3035", "year": args.year, "regions": regions}, f)
+    print(f"Wrote {len(regions)} region outlines to {outlines_path}")
 
 
 if __name__ == "__main__":

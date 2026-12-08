@@ -23,7 +23,10 @@ from vizopt.scene import (
     node_link_scene,
 )
 from vizopt.templates.band_vs_band import BandDomainOptimizer
-from vizopt.templates.cartogram import DorlingCartogramOptimizer
+from vizopt.templates.cartogram import (
+    ContinuousCartogramOptimizer,
+    DorlingCartogramOptimizer,
+)
 from vizopt.templates.circle_packing import CirclePackingOptimizer
 from vizopt.templates.color import ColorPaletteOptimizer
 from vizopt.templates.euler.stars_vs_circles import EulerDiagram
@@ -246,6 +249,15 @@ _TEMPLATES = {
         names=["a", "b", "c"],
         neighbor_pairs=[[0, 1]],
     ),
+    "continuous_cartogram": lambda: ContinuousCartogramOptimizer(
+        [
+            [[[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]],
+            [[[[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]]]],
+        ],
+        [2.0, 1.0],
+        names=["a", "b"],
+        grid_size=8,
+    ),
     "euler": lambda: EulerDiagram.from_graph(make_animals_graph()),
     "euler_labels": lambda: EulerDiagram.from_graph(
         make_animals_graph(), label_rect_size=(0.6, 0.2)
@@ -286,7 +298,7 @@ _TEMPLATES = {
 
 
 # Templates whose variables have no 2D position to drag.
-_NOT_DRAGGABLE = {"bands", "color_palette"}
+_NOT_DRAGGABLE = {"bands", "color_palette", "continuous_cartogram"}
 
 
 @pytest.fixture(params=list(_TEMPLATES))
