@@ -291,3 +291,29 @@ def test_search_catalog_matches_words_and_ranks():
     )
     found = tt.search_catalog(catalog, "paris")
     assert list(found["id"]) == ["idfm", "bus", "old"]
+
+
+def _trip_segments(route_id, trip_id, stations):
+    return [
+        {"trip_id": trip_id, "route_id": route_id, "u": a, "v": b, "departure": k}
+        for k, (a, b) in enumerate(zip(stations[:-1], stations[1:]))
+    ]
+
+
+def test_drawn_edges_skip_express_shortcuts_but_keep_loops():
+    segments = pd.DataFrame(
+        _trip_segments("R", "local", [0, 1, 2, 3])
+        + _trip_segments("R", "express", [0, 3])  # skips 1 and 2
+        + _trip_segments("R", "semi", [3, 1, 0])  # skips 2, reverse direction
+        + _trip_segments("R", "branch", [0, 1, 4])  # a branch
+        + _trip_segments("L", "loop", [5, 6, 7, 5])
+        + _trip_segments("X", "other", [0, 3])  # another route: not a shortcut
+    )
+    edges = tt.drawn_edges(segments)
+    by_route = {
+        route: [tuple(e) for e in group[["u", "v"]].to_numpy()]
+        for route, group in edges.groupby("route_id")
+    }
+    assert by_route["R"] == [(0, 1), (1, 2), (1, 4), (2, 3)]
+    assert by_route["L"] == [(5, 6), (5, 7), (6, 7)]
+    assert by_route["X"] == [(0, 3)]

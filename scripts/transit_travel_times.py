@@ -35,8 +35,9 @@ Downloads are cached in downloads/gtfs/ (gitignored). Writes three files
   origin, column = destination, NaN where unreachable.
 - <name>_network.json: {"feed", "date", "window", "parameters",
   "projection_origin": [lon, lat], "routes": [{"route_id", "name", "mode",
-  "color", "edges": [[i, j], ...]}]}, with edges between consecutive
-  stations as station indices (for drawing the network).
+  "color", "edges": [[i, j], ...]}]}, with edges between neighboring
+  stations as station indices, for drawing the network (express trips add
+  ride times to the matrix, but no shortcut edges here).
 
 Usage:
     uv run python scripts/transit_travel_times.py --search paris
@@ -293,8 +294,8 @@ def ride_segments(
         window: (start, end) in seconds since midnight.
 
     Returns:
-        One row per segment: line, u, v (station indices, u != v), departure
-        (from u) and duration in seconds.
+        One row per segment: trip_id, line, u, v (station indices, u != v),
+        departure (from u) and duration in seconds.
     """
     st = stop_times.sort_values(["trip_id", "stop_sequence"])
     st = st[st["arrival"].notna() | st["departure"].notna()]
@@ -303,6 +304,7 @@ def ride_segments(
     following = st["trip_id"].shift(-1) == st["trip_id"]
     segments = pd.DataFrame(
         {
+            "trip_id": st["trip_id"],
             "line": st["line"],
             "u": st["station"],
             "v": st["station"].shift(-1),
@@ -318,6 +320,42 @@ def ride_segments(
         & (segments["duration"] >= 0)
     ]
     return segments.astype({"v": int}).reset_index(drop=True)
+
+
+def drawn_edges(segments: pd.DataFrame) -> pd.DataFrame:
+    """Edges between neighboring stations of each route, for drawing.
+
+    A segment between consecutive stops of an express trip (A to D, skipping
+    B and C) is left out when another trip of the route stops at A, then at
+    other stations, then at D: its track is already drawn by that trip's
+    segments. Loops (A, B, C, A) are kept.
+
+    Args:
+        segments: The output of ride_segments, with a route_id column.
+
+    Returns:
+        Columns route_id, u, v (undirected: u < v), one row per edge.
+    """
+    rows = []
+    ordered = segments.sort_values(["trip_id", "departure"], kind="stable")
+    for route_id, route_segments in ordered.groupby("route_id", sort=False):
+        patterns = {
+            (int(trip["u"].iloc[0]), *map(int, trip["v"]))
+            for _, trip in route_segments.groupby("trip_id", sort=False)
+        }
+        adjacent, spanned = set(), set()
+        for pattern in patterns:
+            gaps: dict[tuple[int, int], int] = {}
+            for i, a in enumerate(pattern):
+                for j in range(i + 1, len(pattern)):
+                    b = pattern[j]
+                    if a != b:
+                        key = (min(a, b), max(a, b))
+                        gaps[key] = min(gaps.get(key, j - i), j - i)
+            for key, gap in gaps.items():
+                (adjacent if gap == 1 else spanned).add(key)
+        rows += [(route_id, u, v) for u, v in sorted(adjacent - spanned)]
+    return pd.DataFrame(rows, columns=["route_id", "u", "v"])
 
 
 def build_graph(
@@ -609,8 +647,8 @@ def build(args) -> None:
 
     route_info = {str(k): v for k, v in routes.to_dict("index").items()}
     network_routes = []
-    for route_id, group in segments.groupby("route_id"):
-        pairs = np.unique(np.sort(group[["u", "v"]].to_numpy(), axis=1), axis=0)
+    for route_id, group in drawn_edges(segments).groupby("route_id"):
+        pairs = group[["u", "v"]].to_numpy()
         info = route_info[str(route_id)]
         color = info.get("route_color", "")
         network_routes.append(
