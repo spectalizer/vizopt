@@ -37,7 +37,12 @@ import pandas as pd
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CACHE_DIR = REPO_ROOT / "downloads"
 DEFAULT_OUTPUT = (
-    REPO_ROOT / "notebooks" / "experiments" / "data" / "europe_population.csv"
+    REPO_ROOT
+    / "notebooks"
+    / "experiments"
+    / "cartograms"
+    / "data"
+    / "europe_population.csv"
 )
 
 WPP_URL = (

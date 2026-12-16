@@ -66,7 +66,9 @@ from scipy.spatial import KDTree
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CACHE_DIR = REPO_ROOT / "downloads" / "gtfs"
-DEFAULT_OUTPUT_DIR = REPO_ROOT / "notebooks" / "experiments" / "data" / "transit"
+DEFAULT_OUTPUT_DIR = (
+    REPO_ROOT / "notebooks" / "experiments" / "cartograms" / "data" / "transit"
+)
 
 CATALOG_URL = "https://files.mobilitydatabase.org/feeds_v2.csv"
 DEFAULT_FEED = "tdg-80921"  # Île-de-France Mobilités, all networks
