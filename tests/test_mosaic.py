@@ -119,3 +119,18 @@ def test_plot_draws_every_tile():
 def test_invalid_tile_value_raises():
     with pytest.raises(ValueError, match="tile_value"):
         mosaic_cartogram([_region((0, 0, 1, 1))], [1.0], 0.0)
+
+
+def test_counts_with_zeros_give_one_tile_per_item():
+    regions = [_region((k, 0, k + 1, 1)) for k in range(4)]
+    mosaic = mosaic_cartogram(regions, [5, 0, 3, 1], 1)
+    np.testing.assert_array_equal(mosaic.tile_counts, [5, 0, 3, 1])
+    _assert_connected(mosaic.labels, n=1)
+    assert 1 not in mosaic.neighbor_pairs
+    assert [t.get_text() for t in mosaic.plot().texts] == ["0", "2", "3"]
+
+
+@pytest.mark.parametrize("values", [[0, 0], [1, -1], [1, np.nan]])
+def test_invalid_values_raise(values):
+    with pytest.raises(ValueError):
+        mosaic_cartogram([_region((k, 0, k + 1, 1)) for k in range(2)], values, 1)

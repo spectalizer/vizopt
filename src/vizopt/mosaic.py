@@ -119,6 +119,8 @@ class MosaicCartogram:
 
         for k, name in enumerate(self.names):
             cells = np.argwhere(self.labels == k)
+            if len(cells) == 0:
+                continue
             # The tile closest to the centroid, so labels stay on their region.
             nearest = np.argmin(np.sum((cells - cells.mean(axis=0)) ** 2, axis=1))
             y, x = self.origin[::-1] + size * (cells[nearest] + 0.5)
@@ -141,8 +143,10 @@ def mosaic_cartogram(
 ) -> MosaicCartogram:
     """Turn a map into a mosaic cartogram with exact tile counts.
 
-    Each region gets `max(1, round(value / tile_value))` tiles, forming one
-    edge-connected group. Detached parts of a region (e.g. islands) are
+    Each region with a positive value gets `max(1, round(value / tile_value))`
+    tiles, forming one edge-connected group. Regions with value 0 get no tile:
+    their place is left empty or taken by their neighbors. For a count (e.g.
+    medals per country), `tile_value=1` makes every tile one item. Detached parts of a region (e.g. islands) are
     therefore dropped: their tiles are added to the largest part instead.
     Adjacencies between regions are not enforced, see
     `MosaicCartogram.neighbor_pairs`.
@@ -154,7 +158,7 @@ def mosaic_cartogram(
             proportional to the values, as in
             `ContinuousCartogramOptimizer.polygons_`; the further off they
             are, the more the shapes get distorted.
-        values: Positive value per region, e.g. population.
+        values: Non-negative value per region, e.g. population.
         tile_value: Value represented by one tile.
         names: Optional label per region, defaults to `"0"`, `"1"`, ...
         colors: Optional CSS fill color per region.
@@ -166,12 +170,23 @@ def mosaic_cartogram(
         The mosaic cartogram.
     """
     n = len(regions)
-    values, names, colors = _validate_regions(n, values, names, colors)
+    values = np.asarray(values, dtype=np.float64)
+    if not np.all(np.isfinite(values)):
+        raise ValueError("Values must be finite.")
+    present = np.flatnonzero(values != 0)
+    # Zeros are fine here; everything else must be positive.
+    _, names, colors = _validate_regions(
+        n, np.where(values == 0, 1.0, values), names, colors
+    )
+    if len(present) == 0:
+        raise ValueError("At least one region needs a positive value.")
     if tile_value <= 0:
         raise ValueError("tile_value must be positive.")
-    counts = np.maximum(1, np.rint(values / tile_value)).astype(int)
+    # From here on, regions without tiles are left out.
+    counts = np.maximum(1, np.rint(values[present] / tile_value)).astype(int)
+    n = len(present)
 
-    rings = _prepare_rings(regions)
+    rings = _prepare_rings([regions[k] for k in present])
     if set(rings["ring_region"]) != set(range(n)):
         raise ValueError("Every region needs at least one polygon.")
     vertices = rings["vertices"]
@@ -205,6 +220,7 @@ def mosaic_cartogram(
     labels = np.where(distances.min(axis=0) < 0, distances.argmin(axis=0), EMPTY)
     labels = _repair(labels, distances)
     labels = _fix_tile_counts(labels, counts, distances, compactness)
+    labels = np.where(labels == EMPTY, EMPTY, present[labels])
     return MosaicCartogram(labels, origin, tile_size, float(tile_value), names, colors)
 
 
