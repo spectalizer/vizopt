@@ -440,6 +440,34 @@ def _term_shape(optim_vars, input_params):
     return jnp.mean(conformal_distortion(jacobians))
 
 
+def _mean_jacobians(displacements, input_params):
+    """Jacobian of the deformation averaged over each region, `(n, 2, 2)`.
+
+    By the divergence theorem, the integral of a gradient over a region is a
+    boundary integral of the mapped points times the outward normals, so the
+    outlines are all it takes.
+    """
+    q = _deformed_vertices(displacements, input_params)
+    midpoints = 0.5 * (q[input_params["edge_from"]] + q[input_params["edge_to"]])
+    return jax.ops.segment_sum(
+        midpoints[:, :, None] * input_params["edge_normals"][:, None, :],
+        input_params["edge_region"],
+        num_segments=len(input_params["target_areas"]),
+    )
+
+
+def _term_proportions(optim_vars, input_params):
+    jacobians = (
+        _mean_jacobians(optim_vars["displacements"], input_params)
+        / input_params["target_scales"][:, None, None]
+    )
+    # What remains besides a uniform scaling: stretch, shear and rotation.
+    mean_scales = 0.5 * jnp.trace(jacobians, axis1=1, axis2=2)
+    residuals = jacobians - mean_scales[:, None, None] * jnp.eye(2)
+    weights = input_params["proportion_weights"]
+    return jnp.sum(weights * jnp.sum(residuals**2, axis=(1, 2))) / jnp.sum(weights)
+
+
 def _term_smoothness(optim_vars, input_params):
     laplacian = displacement_laplacian(
         optim_vars["displacements"], input_params["grid"]
@@ -742,6 +770,10 @@ class ContinuousCartogramOptimizer(VizOptimizer):
       at least `min_corner_det`), which keeps the map injective.
     - `shape`: each cell should be deformed by a similarity (rotation plus
       scaling), which keeps local shapes recognizable.
+    - `proportions`: each region as a whole should keep its proportions and
+      orientation. Penalizes the stretch, shear and rotation in the Jacobian
+      of the deformation averaged over the region. `shape` does not prevent
+      them, as it only looks at single cells, and allows any rotation.
     - `smoothness`: discrete Laplacian of the displacement field.
     - `position`: the mean displacement should be zero, so the map does not
       drift.
@@ -775,6 +807,7 @@ class ContinuousCartogramOptimizer(VizOptimizer):
         weight_area: Weight of the area term.
         weight_fold: Weight of the fold term.
         weight_shape: Weight of the shape term.
+        weight_proportions: Weight of the proportions term.
         weight_smoothness: Weight of the smoothness term.
         weight_position: Weight of the position term.
     """
@@ -795,6 +828,7 @@ class ContinuousCartogramOptimizer(VizOptimizer):
         weight_area: float = 5.0,
         weight_fold: float = 10.0,
         weight_shape: float = 1.0,
+        weight_proportions: float = 1.0,
         weight_smoothness: float = 0.1,
         weight_position: float = 1.0,
     ):
@@ -811,6 +845,7 @@ class ContinuousCartogramOptimizer(VizOptimizer):
         self.weight_area = weight_area
         self.weight_fold = weight_fold
         self.weight_shape = weight_shape
+        self.weight_proportions = weight_proportions
         self.weight_smoothness = weight_smoothness
         self.weight_position = weight_position
 
@@ -845,6 +880,14 @@ class ContinuousCartogramOptimizer(VizOptimizer):
         else:
             unit_targets, edge_unit = target_areas, rings["edge_region"]
 
+        # Outward normals times edge lengths, per unit of region area.
+        edges = vertices[rings["edge_to"]] - vertices[rings["edge_from"]]
+        edge_normals = (
+            rings["edge_coef"][:, None]
+            * np.stack([edges[:, 1], -edges[:, 0]], axis=1)
+            / initial_areas[rings["edge_region"]][:, None]
+        )
+
         label_points = _label_points(rings, n, self.label_points)
         label_indices, label_weights = grid.bilinear_weights(label_points)
 
@@ -869,6 +912,11 @@ class ContinuousCartogramOptimizer(VizOptimizer):
             "ring_lengths": rings["ring_lengths"],
             "initial_areas": initial_areas,
             "target_areas": target_areas.astype(np.float32),
+            "target_scales": np.sqrt(target_areas / initial_areas).astype(np.float32),
+            "edge_normals": edge_normals.astype(np.float32),
+            "proportion_weights": (target_areas / target_areas.mean()).astype(
+                np.float32
+            ),
             "edge_unit": edge_unit,
             "unit_targets": unit_targets.astype(np.float32),
             "unit_weights": (unit_targets / unit_targets.mean()).astype(np.float32),
@@ -895,6 +943,9 @@ class ContinuousCartogramOptimizer(VizOptimizer):
                 ObjectiveTerm("area", _term_area, self.weight_area, area_schedule),
                 ObjectiveTerm("fold", _term_fold, self.weight_fold),
                 ObjectiveTerm("shape", _term_shape, self.weight_shape),
+                ObjectiveTerm(
+                    "proportions", _term_proportions, self.weight_proportions
+                ),
                 ObjectiveTerm("smoothness", _term_smoothness, self.weight_smoothness),
                 ObjectiveTerm("position", _term_position, self.weight_position),
             ],

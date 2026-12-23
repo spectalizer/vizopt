@@ -9,7 +9,9 @@ from vizopt.templates.cartogram import (
     ContinuousCartogramOptimizer,
     DorlingCartogramOptimizer,
     NonContiguousCartogramOptimizer,
+    _mean_jacobians,
     _signed_distances,
+    _term_proportions,
     region_neighbors,
 )
 
@@ -194,6 +196,59 @@ def test_uniform_density_scales_island_like_mainland():
 
     np.testing.assert_allclose(area(mainland) / 4.0, area(island) / 1.0, rtol=0.1)
     assert np.abs(optimizer.area_errors_).max() < 0.05
+
+
+def _affine_displacements(problem, matrix):
+    nodes = problem.input_parameters["grid"].node_xys()
+    return {"displacements": (nodes @ (np.array(matrix) - np.eye(2)).T)}
+
+
+@pytest.mark.parametrize(
+    "matrix", [[[2.0, 0.3], [-0.4, 0.5]], [[0.0, -1.0], [1.0, 0.0]]]
+)
+def test_mean_jacobians_recover_affine_maps(matrix):
+    regions = [
+        [[_square(0.0, 0.0, 4.0), _square(1.0, 1.0)]],  # with a hole
+        [[_square(1.0, 1.0)], [_square(5.0, 0.0, 2.0)[::-1]]],  # two parts
+    ]
+    problem = ContinuousCartogramOptimizer(
+        regions, [1.0, 1.0], grid_size=8
+    )._build_problem()
+    displacements = _affine_displacements(problem, matrix)["displacements"]
+    jacobians = _mean_jacobians(displacements, problem.input_parameters)
+    np.testing.assert_allclose(jacobians, [matrix, matrix], atol=1e-4)
+
+
+def test_proportions_term_allows_scaling_only():
+    problem = ContinuousCartogramOptimizer(
+        _TWO_SQUARES, [1.0, 1.0], grid_size=8
+    )._build_problem()
+
+    def loss(matrix):
+        optim_vars = _affine_displacements(problem, matrix)
+        return float(_term_proportions(optim_vars, problem.input_parameters))
+
+    assert loss([[1.5, 0.0], [0.0, 1.5]]) == pytest.approx(0.0, abs=1e-6)
+    assert loss([[2.0, 0.0], [0.0, 0.5]]) == pytest.approx(2 * 0.75**2, rel=1e-3)
+    assert loss([[1.0, 0.5], [0.0, 1.0]]) == pytest.approx(0.25, rel=1e-3)
+    assert loss([[0.0, -1.0], [1.0, 0.0]]) == pytest.approx(2.0, rel=1e-3)
+
+
+def test_proportions_weight_reduces_stretch():
+    # A small square squeezed between two growing ones gets narrow and tall.
+    regions = [[[_square(float(x), 0.0)]] for x in range(3)]
+
+    def stretch(weight):
+        optimizer = ContinuousCartogramOptimizer(
+            regions, [5.0, 1.0, 5.0], grid_size=12, weight_proportions=weight
+        )
+        result = optimizer.optimize(OptimConfig(n_iters=800, learning_rate=0.02))
+        jacobian = _mean_jacobians(
+            result.optim_vars["displacements"], optimizer.problem_.input_parameters
+        )[1]
+        return abs(np.log(jacobian[0, 0] / jacobian[1, 1]))
+
+    assert stretch(5.0) < 0.6 * stretch(0.0)
 
 
 def test_transform_moves_points_with_the_map():
