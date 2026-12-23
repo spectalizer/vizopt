@@ -15,7 +15,6 @@ Golds are attributed to today's countries:
   each share goes to the country that the winner's birthplace belongs to today.
   Totals are rounded. Golds none of whose winners has a known birthplace are
   left out.
-- Kosovo counts for Serbia, as in the outlines of europe_population_data.py.
 
 Downloads are cached in downloads/ (gitignored); use --refresh to get the
 latest medal tables. Writes olympic_golds.csv (also gitignored), with columns
@@ -63,7 +62,7 @@ DISSOLVED = {"URS", "EUN", "TCH", "YUG", "SCG"}
 # NOC code -> ISO3 code, for European countries where they differ.
 ISO3 = {
     "BUL": "BGR", "CRO": "HRV", "DEN": "DNK", "EUA": "DEU", "FRG": "DEU",
-    "GDR": "DEU", "GER": "DEU", "GRE": "GRC", "KOS": "SRB", "LAT": "LVA",
+    "GDR": "DEU", "GER": "DEU", "GRE": "GRC", "KOS": "XKX", "LAT": "LVA",
     "MON": "MCO", "NED": "NLD", "POR": "PRT", "SLO": "SVN", "SUI": "CHE",
 }  # fmt: skip
 

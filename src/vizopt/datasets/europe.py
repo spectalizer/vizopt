@@ -1,16 +1,16 @@
 """Population and outlines of European countries.
 
-Joins three sources:
+Joins two sources:
 
 - Population: UN World Population Prospects 2024, total population (medium
   variant; years after 2023 are projections), in persons.
-- Anchor points: Eurostat GISCO country label points (2020 release), in the
-  European equal-area projection EPSG:3035 (meters). GISCO has no point for
-  Kosovo, so one is given here in longitude / latitude and projected.
-- Outlines: Eurostat GISCO country boundaries (2020 release, 1:20 million),
-  in EPSG:3035, without parts outside _EUROPE_BOX (overseas territories, the
-  Canary Islands, the Azores, Madeira). GISCO draws Kosovo within Serbia, so
-  the outlines have one region "Serbia (incl. Kosovo)" with both populations.
+- Outlines and label points: Natural Earth 1:50 million countries, projected to
+  the European equal-area projection EPSG:3035 (meters), without parts outside
+  _EUROPE_BOX (overseas territories, the Canary Islands, the Azores, Madeira).
+
+Natural Earth draws borders by de facto control. _REASSIGNED moves the areas
+that the UN population figures count elsewhere, so that both sources describe
+the same countries.
 """
 
 import json
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TypedDict
 
 import pandas as pd
+from matplotlib.path import Path as Outline
 
 from ._download import download
 
@@ -27,22 +28,25 @@ _WPP_URL = (
     "https://population.un.org/wpp/assets/Excel%20Files/1_Indicator%20(Standard)"
     "/CSV_FILES/WPP2024_TotalPopulationBySex.csv.gz"
 )
-_GISCO_LABELS_URL = (
-    "https://gisco-services.ec.europa.eu/distribution/v2/countries/geojson"
-    "/CNTR_LB_2020_3035.geojson"
-)
-_GISCO_OUTLINES_URL = (
-    "https://gisco-services.ec.europa.eu/distribution/v2/countries/geojson"
-    "/CNTR_RG_20M_2020_3035.geojson"
+_COUNTRIES_URL = (
+    "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2"
+    "/geojson/ne_50m_admin_0_countries.geojson"
 )
 
 # Polygons whose mean vertex lies outside this box (x_min, y_min, x_max,
 # y_max) in EPSG:3035 are dropped from the outlines.
 _EUROPE_BOX = (2.4e6, 1.0e6, 7.6e6, 5.5e6)
 
-# Regions of the outlines that hold several countries of _COUNTRIES:
-# polygon owner -> (merged name, absorbed countries).
-_MERGED_OUTLINES = {"SRB": ("Serbia (incl. Kosovo)", ["XKX"])}
+# Areas joined to the country that the UN population figures count them in:
+# country -> (Natural Earth code of the source, a point (lon, lat) in the area).
+_REASSIGNED = {
+    "UKR": ("RUS", (34.1, 44.95)),  # Crimea
+    "CYP": ("CYN", (33.4, 35.28)),  # Northern Cyprus
+}
+
+# Natural Earth codes that differ from ISO3, and names replaced by current ones.
+_NATURAL_EARTH_CODES = {"XKX": "KOS"}
+_NAMES = {"CZE": "Czechia", "TUR": "Türkiye"}
 
 # Europe without Russia, with Türkiye and Cyprus. The South Caucasus (Georgia,
 # Armenia, Azerbaijan) is left out for now.
@@ -58,16 +62,13 @@ _COUNTRIES = {
     "East": ["UKR", "BLR", "MDA", "TUR"],
 }  # fmt: skip
 
-# Anchor points missing from GISCO, as (name, GISCO-style id, lon, lat).
-_EXTRA_ANCHORS = {"XKX": ("Kosovo", "XK", 20.90, 42.60)}
-
 
 class EuropeRegion(TypedDict):
     """One region of the map of Europe, JSON-serializable.
 
     Attributes:
-        iso3: ISO 3166-1 alpha-3 code.
-        gisco_id: Two-letter code used by Eurostat.
+        iso3: ISO 3166-1 alpha-3 code (XKX for Kosovo).
+        iso2: ISO 3166-1 alpha-2 code (XK for Kosovo).
         name: English name.
         population: Number of persons.
         label_point: Point `[x, y]` inside the region, in EPSG:3035 meters.
@@ -76,7 +77,7 @@ class EuropeRegion(TypedDict):
     """
 
     iso3: str
-    gisco_id: str
+    iso2: str
     name: str
     population: int
     label_point: list[int]
@@ -90,10 +91,9 @@ class EuropePopulation:
     Attributes:
         year: Year of the population figures.
         crs: Coordinate reference system of all coordinates.
-        table: One row per country, with columns iso3, gisco_id, name,
+        table: One row per country, with columns iso3, iso2, name,
             wpp_name, group, population, x, y (label point).
-        outlines: One region per outline. Serbia and Kosovo share one, so there
-            are fewer regions than rows in the table.
+        outlines: One region per country, in the order of the table.
     """
 
     year: int
@@ -109,19 +109,15 @@ def europe_population(
 
     Covers Europe without Russia and the South Caucasus, with Türkiye and
     Cyprus. Populations come from UN World Population Prospects 2024 (medium
-    variant, projections after 2023), label points and outlines from Eurostat
-    GISCO, in the equal-area projection EPSG:3035.
+    variant, projections after 2023), outlines and label points from Natural
+    Earth (1:50 million), in the equal-area projection EPSG:3035. Borders follow
+    the UN population figures: Crimea is part of Ukraine, Northern Cyprus part
+    of Cyprus, and Kosovo is separate from Serbia.
 
-    Terms of use:
-
-    - Label points and outlines: not for commercial purposes, unless licensed
-      by EuroGeographics. Publications must show the notice
-      "© EuroGeographics for the administrative boundaries" (translated to
-      their language) in the map legend and on the introductory page. See
-      https://ec.europa.eu/eurostat/web/gisco/geodata/administrative-units
-    - Population: credit "United Nations, Department of Economic and Social
-      Affairs, Population Division (2024). World Population Prospects 2024".
-      The UN publishes its reports on this data under CC BY 3.0 IGO.
+    Natural Earth is in the public domain. For the population, credit "United
+    Nations, Department of Economic and Social Affairs, Population Division
+    (2024). World Population Prospects 2024"; the UN publishes its reports on
+    this data under CC BY 3.0 IGO.
 
     The first call downloads about 20 MB; later calls work offline.
 
@@ -136,12 +132,17 @@ def europe_population(
     Raises:
         ValueError: If there is no population data for the year.
     """
-    table = _build_table(year, cache_dir)
+    population = _load_population(year, cache_dir)
+    with open(download(_COUNTRIES_URL, cache_dir), encoding="utf-8") as f:
+        features = {
+            feat["properties"]["ADM0_A3"]: feat for feat in json.load(f)["features"]
+        }
+    table = _build_table(population, features)
     return EuropePopulation(
         year=year,
         crs="EPSG:3035",
         table=table,
-        outlines=_build_outlines(table, cache_dir),
+        outlines=_build_outlines(table, features),
     )
 
 
@@ -222,44 +223,90 @@ def _load_population(year: int, cache_dir: str | Path | None) -> pd.DataFrame:
     )
 
 
-def _load_anchors(cache_dir: str | Path | None) -> pd.DataFrame:
-    """Country label points in EPSG:3035, from GISCO plus _EXTRA_ANCHORS."""
-    with open(download(_GISCO_LABELS_URL, cache_dir), encoding="utf-8") as f:
-        features = json.load(f)["features"]
-    rows = [
-        {
-            "iso3": feat["properties"]["ISO3_CODE"],
-            "gisco_id": feat["properties"]["CNTR_ID"],
-            "name": feat["properties"]["NAME_ENGL"],
-            "x": feat["geometry"]["coordinates"][0],
-            "y": feat["geometry"]["coordinates"][1],
-        }
-        for feat in features
-    ]
-    for iso3, (name, gisco_id, lon, lat) in _EXTRA_ANCHORS.items():
-        x, y = _laea_europe(lon, lat)
-        rows.append({"iso3": iso3, "gisco_id": gisco_id, "name": name, "x": x, "y": y})
+def _build_table(population: pd.DataFrame, features: dict[str, dict]) -> pd.DataFrame:
+    """Join population and label points for the countries in _COUNTRIES.
+
+    Args:
+        population: The output of _load_population.
+        features: GeoJSON features by Natural Earth country code.
+
+    Returns:
+        The table of EuropePopulation.
+    """
+    counts = population.set_index("iso3")
+    iso3_codes = [code for codes in _COUNTRIES.values() for code in codes]
+    missing = {
+        "population": sorted(set(iso3_codes) - set(counts.index)),
+        "outline": [
+            code
+            for code in iso3_codes
+            if _NATURAL_EARTH_CODES.get(code, code) not in features
+        ],
+    }
+    if missing["population"] or missing["outline"]:
+        raise RuntimeError(f"Missing data: {missing}")
+    rows = []
+    for group, codes in _COUNTRIES.items():
+        for iso3 in codes:
+            properties = features[_NATURAL_EARTH_CODES.get(iso3, iso3)]["properties"]
+            x, y = _laea_europe(properties["LABEL_X"], properties["LABEL_Y"])
+            rows.append(
+                {
+                    "iso3": iso3,
+                    "iso2": properties["ISO_A2_EH"],
+                    "name": _NAMES.get(iso3, properties["NAME_EN"]),
+                    "wpp_name": counts.loc[iso3, "wpp_name"],
+                    "group": group,
+                    "population": counts.loc[iso3, "population"],
+                    "x": x,
+                    "y": y,
+                }
+            )
     return pd.DataFrame(rows)
 
 
-def _build_table(year: int, cache_dir: str | Path | None) -> pd.DataFrame:
-    """Join population and anchor points for the countries in _COUNTRIES."""
-    iso3_codes = [code for codes in _COUNTRIES.values() for code in codes]
-    group = {code: g for g, codes in _COUNTRIES.items() for code in codes}
-    population = _load_population(year, cache_dir).set_index("iso3")
-    anchors = _load_anchors(cache_dir).drop_duplicates("iso3").set_index("iso3")
-    missing = {
-        "population": sorted(set(iso3_codes) - set(population.index)),
-        "anchor": sorted(set(iso3_codes) - set(anchors.index)),
-    }
-    if missing["population"] or missing["anchor"]:
-        raise RuntimeError(f"Missing data: {missing}")
-    table = anchors.loc[iso3_codes].join(population, how="left")
-    table["group"] = [group[code] for code in table.index]
-    table = table.reset_index()
-    return table[
-        ["iso3", "gisco_id", "name", "wpp_name", "group", "population", "x", "y"]
-    ]
+def _polygons(feature: dict) -> list:
+    geometry = feature["geometry"]
+    if geometry["type"] == "MultiPolygon":
+        return geometry["coordinates"]
+    return [geometry["coordinates"]]
+
+
+def _merge_rings(first: list, second: list) -> list:
+    """Outline of the union of two areas that touch along one shared border.
+
+    Args:
+        first: Closed ring of vertices.
+        second: Closed ring with the same orientation, and with the same
+            vertices as the first along the shared border.
+
+    Returns:
+        The closed ring around both.
+    """
+    edges = set()
+    for ring in (first, second):
+        points = [tuple(point) for point in ring]
+        edges.update(zip(points, points[1:]))
+    # The shared border is run through once in each direction.
+    following = {a: b for a, b in edges if (b, a) not in edges}
+    start = next(iter(following))
+    merged = [start]
+    while len(merged) == 1 or merged[-1] != start:
+        if merged[-1] not in following:
+            raise RuntimeError("The outlines do not share exactly one border.")
+        merged.append(following.pop(merged[-1]))
+    if following:
+        raise RuntimeError("The outlines do not share exactly one border.")
+    return [list(point) for point in merged]
+
+
+def _join_area(polygons: list, area: list) -> list:
+    """Join a polygon to the one of several polygons that it shares a border with."""
+    points = {tuple(point) for point in area[0]}
+    shared = [len(points & {tuple(p) for p in polygon[0]}) for polygon in polygons]
+    i = shared.index(max(shared))
+    merged = [_merge_rings(polygons[i][0], area[0]), *polygons[i][1:], *area[1:]]
+    return [*polygons[:i], merged, *polygons[i + 1 :]]
 
 
 def _in_box(polygon) -> bool:
@@ -271,48 +318,45 @@ def _in_box(polygon) -> bool:
 
 
 def _build_outlines(
-    table: pd.DataFrame, cache_dir: str | Path | None
+    table: pd.DataFrame, features: dict[str, dict]
 ) -> list[EuropeRegion]:
-    """One region per country outline, cropped to _EUROPE_BOX.
+    """One region per country, cropped to _EUROPE_BOX.
 
     Args:
         table: The output of _build_table.
-        cache_dir: Directory of the downloaded files.
+        features: GeoJSON features by Natural Earth country code.
 
     Returns:
         The regions, in the order of the table.
     """
-    with open(download(_GISCO_OUTLINES_URL, cache_dir), encoding="utf-8") as f:
-        features = {
-            feat["properties"]["ISO3_CODE"]: feat for feat in json.load(f)["features"]
-        }
-    rows = table.set_index("iso3")
-    absorbed = {code for _, codes in _MERGED_OUTLINES.values() for code in codes}
     regions = []
-    for iso3, row in rows.iterrows():
-        if iso3 in absorbed:
-            continue
-        geometry = features[iso3]["geometry"]
-        polygons = (
-            geometry["coordinates"]
-            if geometry["type"] == "MultiPolygon"
-            else [geometry["coordinates"]]
-        )
-        polygons = [
-            [[[round(x), round(y)] for x, y in ring] for ring in polygon]
+    for row in table.to_dict("records"):
+        iso3 = str(row["iso3"])
+        polygons = _polygons(features[_NATURAL_EARTH_CODES.get(iso3, iso3)])
+        if iso3 in _REASSIGNED:
+            source, point = _REASSIGNED[iso3]
+            (area,) = [
+                polygon
+                for polygon in _polygons(features[source])
+                if Outline(polygon[0]).contains_point(point)
+            ]
+            polygons = _join_area(polygons, area)
+        projected = [
+            [[_laea_europe(*point) for point in ring] for ring in polygon]
             for polygon in polygons
-            if _in_box(polygon)
         ]
-        name, merged = _MERGED_OUTLINES.get(str(iso3), (row["name"], []))
-        population = int(row["population"] + sum(rows.loc[merged, "population"]))
         regions.append(
-            {
-                "iso3": str(iso3),
-                "gisco_id": row["gisco_id"],
-                "name": name,
-                "population": population,
-                "label_point": [round(row["x"]), round(row["y"])],
-                "polygons": polygons,
-            }
+            EuropeRegion(
+                iso3=iso3,
+                iso2=row["iso2"],
+                name=row["name"],
+                population=int(row["population"]),
+                label_point=[round(row["x"]), round(row["y"])],
+                polygons=[
+                    [[[round(x), round(y)] for x, y in ring] for ring in polygon]
+                    for polygon in projected
+                    if _in_box(polygon)
+                ],
+            )
         )
     return regions

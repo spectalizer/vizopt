@@ -8,6 +8,8 @@ import urllib.request
 from pathlib import Path
 
 _TIMEOUT_S = 60
+# Some servers reject the default user agent of urllib.
+_USER_AGENT = "vizopt"
 
 
 def user_cache_dir() -> Path:
@@ -40,10 +42,11 @@ def download(url: str, cache_dir: str | Path | None = None) -> Path:
         return path
     directory.mkdir(parents=True, exist_ok=True)
     print(f"Downloading {url} to {directory}")
+    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         partial = Path(tmp) / path.name
         with (
-            urllib.request.urlopen(url, timeout=_TIMEOUT_S) as response,
+            urllib.request.urlopen(request, timeout=_TIMEOUT_S) as response,
             open(partial, "wb") as f,
         ):
             shutil.copyfileobj(response, f)

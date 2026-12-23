@@ -65,13 +65,13 @@ regions = europe_population(year=2025).outlines  # .table has one row per countr
 cartogram = ContinuousCartogramOptimizer(
     [r["polygons"] for r in regions],
     [r["population"] for r in regions],
-    names=[r["gisco_id"] for r in regions],
+    names=[r["iso2"] for r in regions],
 )
 cartogram.optimize(OptimConfig(n_iters=3000, learning_rate=0.02))
 cartogram.plot()
 ```
 
-The data is not covered by vizopt's license: the outlines are for non-commercial use only and maps must credit "© EuroGeographics for the administrative boundaries"; populations are from UN World Population Prospects 2024. See the docstring of `europe_population` for details.
+The outlines are from [Natural Earth](https://www.naturalearthdata.com/) (public domain). Credit the populations to UN World Population Prospects 2024, see the docstring of `europe_population`.
 
 ### Live in the browser
 

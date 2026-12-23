@@ -5,8 +5,8 @@ sources. Downloads are cached in downloads/ (gitignored). Writes two files (also
 gitignored) next to each other:
 
 - europe_population.csv: one row per country (for Dorling cartograms), with
-  columns iso3, gisco_id, name, wpp_name, group, population, x, y.
-- europe_outlines.json: {"crs", "year", "regions": [{"iso3", "gisco_id",
+  columns iso3, iso2, name, wpp_name, group, population, x, y.
+- europe_outlines.json: {"crs", "year", "regions": [{"iso3", "iso2",
   "name", "population", "label_point", "polygons"}]}, where polygons is the
   GeoJSON MultiPolygon nesting (polygons > rings > [x, y]), coordinates
   rounded to meters.

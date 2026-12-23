@@ -68,7 +68,13 @@ def load_laureates(refresh: bool = False) -> list[dict]:
     if refresh or not CACHE_PATH.exists():
         CACHE_PATH.parent.mkdir(exist_ok=True)
         print(f"Downloading {API_URL}")
-        urllib.request.urlretrieve(API_URL, CACHE_PATH)
+        # The API rejects the default user agent of urllib (403 Forbidden).
+        request = urllib.request.Request(
+            API_URL, headers={"User-Agent": "nobel-laureates-data-script/1.0"}
+        )
+        with urllib.request.urlopen(request, timeout=60) as response:
+            content = response.read()
+        CACHE_PATH.write_bytes(content)
     with open(CACHE_PATH, encoding="utf-8") as f:
         response = json.load(f)
     laureates = response["laureates"]

@@ -13,13 +13,23 @@ _ISO3 = [code for codes in europe._COUNTRIES.values() for code in codes]
 _WPP_COLUMNS = "ISO3_code,Location,LocTypeName,Variant,Time,PopTotal"
 
 
-def _square(x, y, size=1e4):
-    ring = [[x, y], [x, y + size], [x + size, y + size], [x + size, y], [x, y]]
-    return [[[a + 0.4, b + 0.4] for a, b in ring]]
+def _square(x, y, size=0.1):
+    """A clockwise square with its lower left corner at (x, y)."""
+    return [[[x, y], [x, y + size], [x + size, y + size], [x + size, y], [x, y]]]
 
 
-def _write_features(path, features):
-    path.write_text(json.dumps({"features": features}), encoding="utf-8")
+def _feature(code, *polygons):
+    x, y = polygons[0][0][0]
+    return {
+        "properties": {
+            "ADM0_A3": code,
+            "ISO_A2_EH": code[:2],
+            "NAME_EN": code,
+            "LABEL_X": x + 0.05,
+            "LABEL_Y": y + 0.05,
+        },
+        "geometry": {"type": "MultiPolygon", "coordinates": list(polygons)},
+    }
 
 
 @pytest.fixture
@@ -40,27 +50,21 @@ def cache_dir(tmp_path, monkeypatch):
     with gzip.open(tmp_path / wpp_name, "wt", encoding="utf-8") as f:
         f.write("\n".join(rows))
 
-    labels, outlines = [], []
+    features = []
     for i, code in enumerate(_ISO3):
-        if code == "XKX":  # missing from GISCO
-            continue
-        x, y = 3e6 + i * 5e4, 2e6
-        properties = {"ISO3_CODE": code, "CNTR_ID": code[:2], "NAME_ENGL": code}
-        labels.append(
-            {
-                "properties": properties,
-                "geometry": {"type": "Point", "coordinates": [x, y]},
-            }
-        )
-        geometry = {"type": "Polygon", "coordinates": _square(x, y)}
-        if code == "FRA":  # with a part overseas
-            geometry = {
-                "type": "MultiPolygon",
-                "coordinates": [_square(x, y), _square(9e6, -2e6)],
-            }
-        outlines.append({"properties": properties, "geometry": geometry})
-    _write_features(tmp_path / europe._GISCO_LABELS_URL.rsplit("/", 1)[-1], labels)
-    _write_features(tmp_path / europe._GISCO_OUTLINES_URL.rsplit("/", 1)[-1], outlines)
+        polygons = [_square(i * 0.5, 50)]
+        if code == "FRA":
+            polygons.append(_square(-53, 4))  # overseas
+        if code in europe._REASSIGNED:
+            source, (x, y) = europe._REASSIGNED[code]
+            polygons = [_square(x - 0.05, y - 0.15)]  # just south of the area
+            features.append(_feature(source, _square(x - 0.05, y - 0.05)))
+        features.append(_feature("KOS" if code == "XKX" else code, *polygons))
+    for feature in features:  # neighbors have identical vertices
+        for polygon in feature["geometry"]["coordinates"]:
+            polygon[0] = [[round(x, 6), round(y, 6)] for x, y in polygon[0]]
+    name = europe._COUNTRIES_URL.rsplit("/", 1)[-1]
+    (tmp_path / name).write_text(json.dumps({"features": features}), encoding="utf-8")
     return tmp_path
 
 
@@ -77,13 +81,19 @@ def test_europe_population_table(cache_dir):
 
 def test_europe_population_outlines(cache_dir):
     data = europe_population(2025, cache_dir=cache_dir)
+    assert [r["iso3"] for r in data.outlines] == _ISO3
     regions = {r["iso3"]: r for r in data.outlines}
-    population = data.table.set_index("iso3")["population"]
-    assert set(regions) == set(_ISO3) - {"XKX"}
-    assert regions["SRB"]["name"] == "Serbia (incl. Kosovo)"
-    assert regions["SRB"]["population"] == population["SRB"] + population["XKX"]
     assert len(regions["FRA"]["polygons"]) == 1  # overseas part dropped
     assert json.loads(json.dumps(data.outlines)) == data.outlines
+    for code in europe._REASSIGNED:  # two squares joined into one outline
+        ((ring,),) = regions[code]["polygons"]
+        assert ring[0] == ring[-1]
+        assert len(ring) == 7
+
+
+def test_merge_rings_needs_a_shared_border():
+    with pytest.raises(RuntimeError, match="share"):
+        europe._merge_rings(_square(0, 0)[0], _square(5, 5)[0])
 
 
 def test_europe_population_unknown_year(cache_dir):
@@ -108,8 +118,8 @@ class _Response(io.BytesIO):
 def test_download_is_cached(tmp_path, monkeypatch):
     calls = []
 
-    def urlopen(url, timeout):
-        calls.append(url)
+    def urlopen(request, timeout):
+        calls.append(request)
         return _Response(b"abc", 3)
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
@@ -118,12 +128,14 @@ def test_download_is_cached(tmp_path, monkeypatch):
     assert path == tmp_path / "new" / "dir" / "file.csv"
     assert path.read_bytes() == b"abc"
     assert _download.download("https://example.com/data/file.csv") == path
-    assert len(calls) == 1
+    (request,) = calls
+    assert request.full_url == "https://example.com/data/file.csv"
+    assert request.get_header("User-agent") == "vizopt"
 
 
 def test_incomplete_download_is_not_cached(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda url, timeout: _Response(b"ab", 3)
+        urllib.request, "urlopen", lambda request, timeout: _Response(b"ab", 3)
     )
     with pytest.raises(OSError, match="Incomplete"):
         _download.download("https://example.com/file.csv", tmp_path)
