@@ -6,6 +6,7 @@ import pytest
 
 from vizopt.mosaic import (
     EMPTY,
+    _Mosaic,
     _count_tiles,
     _fix_tile_counts,
     _region_graph,
@@ -134,3 +135,67 @@ def test_counts_with_zeros_give_one_tile_per_item():
 def test_invalid_values_raise(values):
     with pytest.raises(ValueError):
         mosaic_cartogram([_region((k, 0, k + 1, 1)) for k in range(2)], values, 1)
+
+
+def _touching(labels, n):
+    mosaic = _Mosaic(labels, np.ones(n), _distances(labels, n), 0.5, [], 1.0)
+    return {(i, j) for i, j in np.argwhere(np.triu(mosaic.contacts()[:n, :n]))}
+
+
+def test_move_costs_match_energy_changes():
+    rng = np.random.default_rng(0)
+    labels = _fix_tile_counts(_ROW, np.array([9, 20, 13]), _distances(_ROW, 3))
+    distances = _distances(labels, 3) + rng.normal(size=(3, *labels.shape))
+    # One border is there but unwanted, one is wanted but missing.
+    mosaic = _Mosaic(labels, np.ones(3), distances, 0.7, [(0, 2), (1, 2)], 5.0)
+    before, saved = mosaic.energy(), mosaic.save()
+    moves = list(zip(*mosaic.moves()))
+    assert len(moves) > 20
+    for _, receiver, r, c, cost in moves:
+        mosaic.apply((r, c), receiver)
+        assert mosaic.energy() - before == pytest.approx(cost)
+        mosaic.restore(saved)
+
+
+def test_missing_border_is_restored():
+    labels = np.full((8, 14), EMPTY)
+    labels[2:6, 2:6] = 0
+    labels[2:6, 8:12] = 1  # two empty columns in between
+    counts, distances = np.array([16, 16]), _distances(labels, 2)
+    ignored = _fix_tile_counts(labels, counts, distances)
+    np.testing.assert_array_equal(ignored, labels)
+    fixed = _fix_tile_counts(labels, counts, distances, neighbor_pairs=[(0, 1)])
+    assert _touching(fixed, 2) == {(0, 1)}
+    np.testing.assert_array_equal(_count_tiles(fixed, 2), counts)
+    _assert_connected(fixed, 2)
+    # Not worth it if borders hardly matter.
+    kept = _fix_tile_counts(
+        labels, counts, distances, neighbor_pairs=[(0, 1)], border_weight=0.1
+    )
+    np.testing.assert_array_equal(kept, labels)
+
+
+def test_unwanted_border_is_opened():
+    counts, distances = np.array([16, 16, 16]), _distances(_ROW, 3)
+    fixed = _fix_tile_counts(
+        _ROW, counts, distances, neighbor_pairs=[(1, 2)], border_weight=50.0
+    )
+    assert _touching(fixed, 3) == {(1, 2)}
+    np.testing.assert_array_equal(_count_tiles(fixed, 3), counts)
+    _assert_connected(fixed, 3)
+
+
+def test_neighbor_pairs_index_all_regions():
+    # Region 0 has no tiles, 1 and 2 are apart but should touch.
+    regions = [
+        _region((0, 0, 1, 1)),
+        _region((2, 0, 6, 4)),
+        _region((7.5, 0, 11.5, 4)),
+    ]
+    mosaic = mosaic_cartogram(
+        regions, [0, 16, 16], 1, neighbor_pairs=[(0, 1), (1, 2)], border_weight=50.0
+    )
+    assert mosaic.neighbor_pairs.tolist() == [[1, 2]]
+    np.testing.assert_array_equal(mosaic.tile_counts, [0, 16, 16])
+    with pytest.raises(ValueError, match="neighbor_pairs"):
+        mosaic_cartogram(regions, [0, 16, 16], 1, neighbor_pairs=[(1, 3)])
