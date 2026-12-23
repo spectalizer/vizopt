@@ -106,6 +106,7 @@ npm run codegen    # after changing scene.py or server/protocol.py: re-export th
 
 9. **Other modules**
    - [treemap.py](src/vizopt/treemap.py): classic squarified treemap layout (non-optimization baseline)
+   - [mosaic.py](src/vizopt/mosaic.py): `mosaic_cartogram()` turns a guiding map (typically `ContinuousCartogramOptimizer.polygons_`) into a `MosaicCartogram` of equal square tiles, `round(value / tile_value)` (at least 1) per region. Combinatorial, no JAX: rasterize, `_repair` (keep the largest connected part of each region, seed missing ones), `_fix_tile_counts` (pass tiles along cheapest paths in the region adjacency graph, with empty space as an unlimited source and sink, never disconnecting a region). Adjacencies are not enforced; compare `neighbor_pairs` with `region_neighbors()`. Used by `notebooks/experiments/cartograms/europe_mosaic_cartogram.ipynb`
    - [milp_euler_rectangles.py](src/vizopt/milp_euler_rectangles.py): MILP-based Euler diagram with rectangular sets (needs the `milp` group)
    - [introspection.py](src/vizopt/introspection.py): visualizes this project's own structure (file treemaps, import/class graphs)
    - [examples/sets.py](src/vizopt/examples/sets.py): example set-hierarchy graphs used by notebooks and tests
