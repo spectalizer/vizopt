@@ -23,6 +23,11 @@ from vizopt.scene import (
     node_link_scene,
 )
 from vizopt.templates.band_vs_band import BandDomainOptimizer
+from vizopt.templates.cartogram import (
+    ContinuousCartogramOptimizer,
+    DorlingCartogramOptimizer,
+    NonContiguousCartogramOptimizer,
+)
 from vizopt.templates.circle_packing import CirclePackingOptimizer
 from vizopt.templates.color import ColorPaletteOptimizer
 from vizopt.templates.euler.stars_vs_circles import EulerDiagram
@@ -239,6 +244,30 @@ _TEMPLATES = {
         nx.balanced_tree(2, 2, create_using=nx.DiGraph)
     ),
     "circle_packing": lambda: CirclePackingOptimizer([0.3, 0.5, 0.8]),
+    "dorling_cartogram": lambda: DorlingCartogramOptimizer(
+        np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        [1.0, 2.0, 3.0],
+        names=["a", "b", "c"],
+        neighbor_pairs=[[0, 1]],
+    ),
+    "continuous_cartogram": lambda: ContinuousCartogramOptimizer(
+        [
+            [[[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]],
+            [[[[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]]]],
+        ],
+        [2.0, 1.0],
+        names=["a", "b"],
+        grid_size=8,
+    ),
+    "noncontiguous_cartogram": lambda: NonContiguousCartogramOptimizer(
+        [
+            [[[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]],
+            [[[[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]]]],
+        ],
+        [2.0, 1.0],
+        names=["a", "b"],
+        neighbor_pairs=[[0, 1]],
+    ),
     "euler": lambda: EulerDiagram.from_graph(make_animals_graph()),
     "euler_labels": lambda: EulerDiagram.from_graph(
         make_animals_graph(), label_rect_size=(0.6, 0.2)
@@ -279,7 +308,7 @@ _TEMPLATES = {
 
 
 # Templates whose variables have no 2D position to drag.
-_NOT_DRAGGABLE = {"bands", "color_palette"}
+_NOT_DRAGGABLE = {"bands", "color_palette", "continuous_cartogram"}
 
 
 @pytest.fixture(params=list(_TEMPLATES))
