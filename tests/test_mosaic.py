@@ -1,10 +1,14 @@
 """Tests for mosaic cartograms"""
 
+from typing import Any
+
 import networkx as nx
 import numpy as np
 import pytest
 
 from vizopt.mosaic import (
+    _HEXAGON,
+    _SQUARE,
     EMPTY,
     _Mosaic,
     _count_tiles,
@@ -34,9 +38,9 @@ def _distances(labels, n):
     return distances
 
 
-def _assert_connected(labels, n):
+def _assert_connected(labels, n, tiling=_SQUARE):
     for k in range(n):
-        assert nx.is_connected(_region_graph(labels, k))
+        assert nx.is_connected(_region_graph(labels, k, tiling))
 
 
 # Three 4 x 4 blocks side by side, surrounded by empty cells.
@@ -45,13 +49,45 @@ _ROW = np.pad(
 )
 
 
+_tilings = pytest.mark.parametrize("tiling", [_SQUARE, _HEXAGON], ids=["sq", "hex"])
+
+
+@_tilings
+def test_tiling_geometry_is_consistent(tiling):
+    x, y = tiling.corners.T
+    assert np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y) / 2 == pytest.approx(1.0)
+
+    shape = (5, 6)
+    centers = tiling.centers(shape)
+    corners = (centers[:, :, None] + tiling.corners).reshape(-1, 2)
+    np.testing.assert_allclose(corners.min(axis=0), 0, atol=1e-12)
+    np.testing.assert_allclose(corners.max(axis=0), tiling.extent(shape))
+
+    # Each edge lies halfway between the cell and the neighbor across it.
+    index = np.arange(30).reshape(shape)
+    around = tiling.around(index, -1)
+    side, r, c = np.nonzero(around >= 0)
+    neighbors = centers.reshape(-1, 2)[around[side, r, c]]
+    halfway = (centers[r, c] + neighbors) / 2
+    np.testing.assert_allclose(
+        centers[r, c] + tiling.edges.mean(axis=1)[side], halfway, atol=1e-12
+    )
+    # Being a neighbor is mutual, and inner cells have one across every edge.
+    pairs = set(zip(index[r, c].tolist(), around[side, r, c].tolist()))
+    assert pairs == {(j, i) for i, j in pairs}
+    assert (around[:, 1:-1, 1:-1] >= 0).all()
+    graph = _region_graph(np.zeros(shape, dtype=int), 0, tiling)
+    assert 2 * graph.number_of_edges() == len(side)
+
+
+@_tilings
 @pytest.mark.parametrize(
     "counts", [[16, 16, 16], [20, 16, 12], [1, 30, 5], [30, 1, 30], [1, 1, 1]]
 )
-def test_tile_counts_become_exact_and_regions_stay_connected(counts):
-    fixed = _fix_tile_counts(_ROW, np.array(counts), _distances(_ROW, 3))
+def test_tile_counts_become_exact_and_regions_stay_connected(counts, tiling):
+    fixed = _fix_tile_counts(_ROW, np.array(counts), _distances(_ROW, 3), tiling=tiling)
     np.testing.assert_array_equal(_count_tiles(fixed, 3), counts)
-    _assert_connected(fixed, 3)
+    _assert_connected(fixed, 3, tiling)
 
 
 def test_exact_counts_are_left_alone():
@@ -142,12 +178,15 @@ def _touching(labels, n):
     return {(i, j) for i, j in np.argwhere(np.triu(mosaic.contacts()[:n, :n]))}
 
 
-def test_move_costs_match_energy_changes():
+@_tilings
+def test_move_costs_match_energy_changes(tiling):
     rng = np.random.default_rng(0)
-    labels = _fix_tile_counts(_ROW, np.array([9, 20, 13]), _distances(_ROW, 3))
+    labels = _fix_tile_counts(
+        _ROW, np.array([9, 20, 13]), _distances(_ROW, 3), tiling=tiling
+    )
     distances = _distances(labels, 3) + rng.normal(size=(3, *labels.shape))
     # One border is there but unwanted, one is wanted but missing.
-    mosaic = _Mosaic(labels, np.ones(3), distances, 0.7, [(0, 2), (1, 2)], 5.0)
+    mosaic = _Mosaic(labels, np.ones(3), distances, 0.7, [(0, 2), (1, 2)], 5.0, tiling)
     before, saved = mosaic.energy(), mosaic.save()
     moves = list(zip(*mosaic.moves()))
     assert len(moves) > 20
@@ -199,3 +238,32 @@ def test_neighbor_pairs_index_all_regions():
     np.testing.assert_array_equal(mosaic.tile_counts, [0, 16, 16])
     with pytest.raises(ValueError, match="neighbor_pairs"):
         mosaic_cartogram(regions, [0, 16, 16], 1, neighbor_pairs=[(1, 3)])
+
+
+def test_hexagonal_mosaic():
+    regions = [_region((0, 0, 4, 4)), _region((4, 0, 8, 4)), _region((9.5, 0, 13.5, 4))]
+    mosaic = mosaic_cartogram(
+        regions,
+        [16, 20, 12],
+        1,
+        tile_shape="hexagon",
+        neighbor_pairs=[(0, 1), (1, 2)],
+        border_weight=50.0,
+    )
+    np.testing.assert_array_equal(mosaic.tile_counts, [16, 20, 12])
+    _assert_connected(mosaic.labels, 3, _HEXAGON)
+    assert mosaic.neighbor_pairs.tolist() == [[0, 1], [1, 2]]
+    # The first region stays in place.
+    center = mosaic.tile_centers[mosaic.labels == 0].mean(axis=0)
+    np.testing.assert_allclose(center, [2, 2], atol=0.7)
+    tiles = mosaic.plot().collections[0].get_paths()
+    assert len(tiles) == 48
+    assert (
+        len(np.unique(np.round(np.asarray(tiles[0].vertices, float), 9), axis=0)) == 6
+    )
+
+
+def test_unknown_tile_shape_raises():
+    shape: Any = "circle"
+    with pytest.raises(ValueError, match="tile_shape"):
+        mosaic_cartogram([_region((0, 0, 1, 1))], [1.0], 1.0, tile_shape=shape)
