@@ -1,5 +1,8 @@
 ## Next
 
+
+
+## More
 * visuals in example gallery
 
 * An introspection module: visualizing vizopt
@@ -69,7 +72,7 @@ Other
 
 * world maps: the data scripts already count Nobel laureates and Olympic golds worldwide, but there are only outlines for Europe
 
-* `vizopt.datasets`: the data scripts are not in the PyPI package. Move the reusable parts there (e.g. `europe_population(year=2025)`, returning the table and outlines instead of writing files, with a per-user download cache) and keep the scripts as thin wrappers. First Europe population and outlines, perhaps transit travel times (then declare scipy as a dependency); Nobel and Olympic data can stay in `scripts/`
+* `vizopt.datasets`: add transit travel times (then declare scipy as a dependency)? Nobel and Olympic data can stay in `scripts/`
 
 
 ## In the long run

@@ -84,6 +84,16 @@ Requires the `server` extra.
 
 ---
 
+## vizopt.datasets
+
+::: vizopt.datasets.europe
+    options:
+      members: true
+      filters:
+        - "!^_"
+
+---
+
 ## vizopt.schedules
 
 ::: vizopt.schedules
