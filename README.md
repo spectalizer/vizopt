@@ -52,6 +52,27 @@ session.reheat()
 session.step(500)
 ```
 
+### Example data
+
+`vizopt.datasets` downloads example data on first use and caches it per user:
+
+```python
+from vizopt.base import OptimConfig
+from vizopt.datasets import europe_population
+from vizopt.templates.cartogram import ContinuousCartogramOptimizer
+
+regions = europe_population(year=2025).outlines  # .table has one row per country
+cartogram = ContinuousCartogramOptimizer(
+    [r["polygons"] for r in regions],
+    [r["population"] for r in regions],
+    names=[r["iso2"] for r in regions],
+)
+cartogram.optimize(OptimConfig(n_iters=3000, learning_rate=0.02))
+cartogram.plot()
+```
+
+The outlines are from [Natural Earth](https://www.naturalearthdata.com/) (public domain). Credit the populations to UN World Population Prospects 2024, see the docstring of `europe_population`.
+
 ### Live in the browser
 
 ```python

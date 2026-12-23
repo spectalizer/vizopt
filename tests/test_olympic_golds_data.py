@@ -59,6 +59,7 @@ def test_table_uses_present_day_countries():
     assert dict(zip(table["iso3"], table["golds"])) == {
         "DEU": 7,
         "ITA": 4,
-        "SRB": 3,
+        "SRB": 2,
         "UKR": 2,
+        "XKX": 1,
     }
